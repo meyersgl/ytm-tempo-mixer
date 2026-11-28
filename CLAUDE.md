@@ -96,7 +96,8 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
 
 - [x] Plan approved (Nov 28, 2026)
 - [x] Repo created
-- [ ] GitHub Pages on
-- [ ] Google Cloud project, YouTube Data API enabled, OAuth consent (Testing, Gregory as test user)
+- [x] GitHub Pages on (live Nov 28, 2026)
+- [x] Google Cloud project "YTM Tempo Mixer" created
+- [ ] YouTube Data API enabled, OAuth consent (Testing, Gregory as test user)
 - [ ] OAuth Web client ID (goes in `config.js`)
 - [ ] OAuth Desktop client JSON saved to `builder/client_secret.json` on the PC
