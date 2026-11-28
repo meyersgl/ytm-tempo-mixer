@@ -1,0 +1,21 @@
+# Personal data and secrets: this repo is public
+builder/data/
+builder/client_secret*.json
+builder/token*.json
+*.db
+library.json
+needs_tempo.csv
+.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Editors and OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
