@@ -99,5 +99,6 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
 - [x] GitHub Pages on (live Nov 28, 2026)
 - [x] Google Cloud project "YTM Tempo Mixer" created
 - [x] YouTube Data API enabled, OAuth consent (External, Testing, Gregory as test user; scopes youtube.readonly and youtube)
-- [ ] OAuth Web client ID (goes in `config.js`)
+- [x] OAuth Web client "YTM Tempo Mixer Web" created; Client ID in `config.js` (origins: meyersgl.github.io, localhost:8000)
+- [ ] Local clone at C:\Users\grego\Documents\Claude\YTM-Tempo-Mixer
 - [ ] OAuth Desktop client JSON saved to `builder/client_secret.json` on the PC
