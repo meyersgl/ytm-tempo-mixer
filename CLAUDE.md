@@ -120,8 +120,10 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
 - [x] App stays in Testing mode (Gregory, Nov 29, 2026): builder token expires after 7 days and the builder
       reopens the browser sign in when it does.
 - [ ] Phase 2 in progress (started Nov 29, 2026). Builder: `builder/build.py` (venv in `builder/.venv`).
-      After upload fixes: 3,516 likes, 3,154 songs, 97.7% with a tempo, 2,292 unique songs exported
-      (564 duplicates merged), 5 Back to Back pairs. Upload artists checked by Gregory (Nov 29, 2026).
+      Now: 3,516 likes, 3,152 songs, 100% with a tempo (82 manual), 2,346 unique songs exported
+      (579 duplicates merged), 5 Back to Back pairs. Upload artists checked by Gregory (Nov 29, 2026).
+      Excel turns video IDs that start with "-" into #NAME?; the importers fall back to artist and title.
       Swap: 51 of 385 done on day 1; run `swap` once per day until "Still to do: 0".
       Spot checks: 20 of 20 right (Nov 29, 2026; seed 1; 2 double time, Heroin Girl 151.4 vs about 150).
-      Waiting on Gregory: `needs_tempo.csv` (64 BPMs).
+      `needs_tempo.csv` complete (Nov 29, 2026); 5 songs excluded by Gregory.
+      Phase 2 done criteria left: swaps (uploads and music videos), about 4 more daily runs.

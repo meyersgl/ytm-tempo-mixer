@@ -46,6 +46,7 @@ HTTP = requests.Session()
 HTTP.headers["User-Agent"] = "ytm-tempo-mixer-builder/1.0"
 
 MUSIC_CATEGORY = "10"
+VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
 # Channels pick their own category, so lessons, interviews and podcasts are often "Music" too.
 # A video counts as a song only if it is album audio, one of Gregory's uploads, or Deezer recognized it.
 IS_SONG = "(is_topic = 1 OR channel = 'Music Library Uploads' OR COALESCE(match, 'none') <> 'none')"
@@ -459,18 +460,36 @@ def import_manual(con):
         return 0
     n = 0
     with NEEDS_CSV.open(encoding="utf-8-sig", newline="") as f:
-        for row in csv.DictReader(f):
-            bpm = (row.get("bpm") or "").strip()
+        for raw in csv.DictReader(f):
+            row = {(k or "").strip().lower(): (v or "") for k, v in raw.items()}   # "BPM" or "bpm"
+            bpm = row.get("bpm", "").strip()
             if not bpm:
                 continue
-            try:
-                value = float(bpm)
-            except ValueError:
+            m = re.search(r"\d+(?:\.\d+)?", bpm)          # accepts "136", "136 BPM", "~118 BPM"
+            if not m:
                 print(f"  skipped bad BPM {bpm!r} for {row.get('artist')} / {row.get('title')}")
                 continue
+            value = float(m.group())
+            vid = row.get("video_id", "").strip()
+            if not VIDEO_ID_RE.fullmatch(vid):
+                # Excel turns IDs that start with "-" into formulas (#NAME?); match on artist and title instead.
+                hit = con.execute("SELECT video_id FROM songs WHERE artist=? AND title=? AND excluded=0 "
+                                  "ORDER BY liked_order LIMIT 1", (row.get("artist", ""), row.get("title", ""))).fetchone()
+                if not hit:
+                    print(f"  could not match {row.get('artist')} / {row.get('title')} (video_id {vid!r})")
+                    continue
+                vid = hit[0]
             if 40 <= value <= 250:
-                set_tempo(con, row["video_id"], "manual", value, "manual")
+                set_tempo(con, vid, "manual", value, "manual")
                 n += 1
+    # A typed BPM applies to every like of the same song (other releases of it).
+    names = {}
+    for r in con.execute("SELECT video_id, artist, title FROM songs"):
+        names.setdefault((norm(r["artist"]), norm(FEAT_RE.sub("", clean_title(r["title"])))), []).append(r["video_id"])
+    for r in con.execute("""SELECT s.artist, s.title, t.bpm FROM tempos t JOIN songs s ON s.video_id = t.video_id
+                            WHERE t.source = 'manual'""").fetchall():
+        for vid in names.get((norm(r["artist"]), norm(FEAT_RE.sub("", clean_title(r["title"])))), []):
+            con.execute("INSERT OR IGNORE INTO tempos VALUES (?,?,?,?)", (vid, "manual", r["bpm"], "manual"))
     con.commit()
     return n
 
@@ -481,10 +500,19 @@ def write_needs_csv(con):
            WHERE s.category_id = ? AND s.excluded = 0 AND """ + IS_SONG + """
              AND NOT EXISTS (SELECT 1 FROM tempos t WHERE t.video_id = s.video_id)
            ORDER BY s.artist COLLATE NOCASE, s.title COLLATE NOCASE""", (MUSIC_CATEGORY,)).fetchall()
-    with NEEDS_CSV.open("w", encoding="utf-8-sig", newline="") as f:
+    try:
+        f = NEEDS_CSV.open("w", encoding="utf-8-sig", newline="")
+    except PermissionError:
+        print(f"  {NEEDS_CSV.name} is open in Excel, so it was not rewritten. Close it and rerun tempo.")
+        return -1
+    with f:
         w = csv.writer(f)
         w.writerow(["video_id", "artist", "title", "link", "bpm"])
-        seen = set()
+        # A song counts as done if any of its duplicate likes already has a tempo.
+        seen = {(norm(r["artist"]), norm(FEAT_RE.sub("", clean_title(r["title"]))))
+                for r in con.execute("SELECT artist, title FROM songs s WHERE EXISTS "
+                                     "(SELECT 1 FROM tempos t WHERE t.video_id = s.video_id)")}
+        done = len(seen)
         for r in rows:
             key = (norm(r["artist"]), norm(FEAT_RE.sub("", clean_title(r["title"]))))
             if key in seen:         # same song liked twice: one BPM row is enough
@@ -492,7 +520,7 @@ def write_needs_csv(con):
             seen.add(key)
             w.writerow([r["video_id"], r["artist"], r["title"],
                         f"https://music.youtube.com/watch?v={r['video_id']}", ""])
-    return len(seen)
+    return len(seen) - done
 
 
 def import_upload_artists(con):
@@ -504,7 +532,9 @@ def import_upload_artists(con):
     # Rows Gregory deleted from the file are songs he does not want.
     listed = {r["video_id"] for r in rows}
     gone = [vid for vid in uploads_review_ids(con) if vid not in listed]
-    if len(gone) > 10:
+    if any(not VIDEO_ID_RE.fullmatch(v or "") for v in listed):
+        print(f"  Excel changed some video IDs in {UPLOADS_CSV.name}, so no rows were treated as deleted.")
+    elif len(gone) > 10:
         print(f"  {len(gone)} rows missing from {UPLOADS_CSV.name}; that looks like an old file, so none were excluded.")
     else:
         for vid in gone:
@@ -546,7 +576,12 @@ def uploads_review_ids(con):
 def write_uploads_csv(con):
     """Uploads whose artist is unknown or not elsewhere in the library, for Gregory to check."""
     rows = con.execute(UPLOADS_REVIEW_SQL, (UPLOADS, UPLOADS)).fetchall()
-    with UPLOADS_CSV.open("w", encoding="utf-8-sig", newline="") as f:
+    try:
+        f = UPLOADS_CSV.open("w", encoding="utf-8-sig", newline="")
+    except PermissionError:
+        print(f"  {UPLOADS_CSV.name} is open in Excel, so it was not rewritten.")
+        return -1
+    with f:
         w = csv.writer(f)
         w.writerow(["video_id", "title", "guessed_artist", "correct_artist", "link"])
         for r in rows:
@@ -608,8 +643,10 @@ def cmd_tempo(args):
 
     missing = write_needs_csv(con)
     review = write_uploads_csv(con)
-    print(f"Done. {missing} songs still need a tempo: fill the bpm column in {NEEDS_CSV}.")
-    print(f"{review} uploads need an artist check: fill correct_artist in {UPLOADS_CSV}. Then rerun tempo.")
+    if missing >= 0:
+        print(f"Done. {missing} songs still need a tempo: fill the bpm column in {NEEDS_CSV}.")
+    if review > 0:
+        print(f"{review} uploads need an artist check: fill correct_artist in {UPLOADS_CSV}. Then rerun tempo.")
 
 
 # ---------------------------------------------------------------- swap music videos
