@@ -119,4 +119,5 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
 - [ ] Phase 2 in progress (started Nov 29, 2026). Builder: `builder/build.py` (venv in `builder/.venv`).
       First run: 3,516 likes, 3,222 music, 95.0% with a tempo, 5 Back to Back pairs.
       Swap: 51 of 385 done on day 1; run `swap` once per day until "Still to do: 0".
-      Waiting on Gregory: `spot_check.csv` (20), `uploads_check.csv` (artists), `needs_tempo.csv` (BPMs).
+      Spot checks: 20 of 20 right (Nov 29, 2026; seed 1; 2 double time, Heroin Girl 151.4 vs about 150).
+      Waiting on Gregory: `uploads_check.csv` (artists), `needs_tempo.csv` (BPMs).
