@@ -39,6 +39,7 @@ LIBRARY_JSON = DATA / "library.json"
 CLIENT_SECRET = HERE / "client_secret.json"
 TOKEN = HERE / "token.json"
 SCOPES = ["https://www.googleapis.com/auth/youtube.readonly"]
+NO_LOGIN = False      # set by --no-login: unattended runs exit instead of opening a browser
 
 DEEZER = "https://api.deezer.com"
 RECCO = "https://api.reccobeats.com/v1"
@@ -134,6 +135,8 @@ def youtube():
             print("Saved Google sign in expired. Opening the browser to sign in again.")
             creds = None
     if not creds or not creds.valid:
+        if NO_LOGIN:
+            sys.exit("SIGN_IN_NEEDED: Google sign in expired. Run any builder command by hand once to sign in.")
         if not CLIENT_SECRET.exists():
             sys.exit(f"Missing {CLIENT_SECRET}. Download the Desktop OAuth client JSON there.")
         flow = InstalledAppFlow.from_client_secrets_file(str(CLIENT_SECRET), SCOPES)
@@ -844,6 +847,7 @@ def cmd_all(args):
 
 def main():
     p = argparse.ArgumentParser(description="YTM Tempo Mixer library builder")
+    p.add_argument("--no-login", action="store_true", help="exit instead of opening a browser to sign in")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("fetch")
     for name in ("pairs", "all"):
@@ -859,6 +863,8 @@ def main():
         sp.add_argument("--seed", type=int, default=None)
     sub.add_parser("export")
     args = p.parse_args()
+    global NO_LOGIN
+    NO_LOGIN = args.no_login
     {"fetch": cmd_fetch, "pairs": cmd_pairs, "tempo": cmd_tempo, "swap": cmd_swap,
      "report": cmd_report, "export": cmd_export, "all": cmd_all}[args.cmd](args)
 
