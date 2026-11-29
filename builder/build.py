@@ -46,6 +46,9 @@ HTTP = requests.Session()
 HTTP.headers["User-Agent"] = "ytm-tempo-mixer-builder/1.0"
 
 MUSIC_CATEGORY = "10"
+# Channels pick their own category, so lessons, interviews and podcasts are often "Music" too.
+# A video counts as a song only if it is album audio, one of Gregory's uploads, or Deezer recognized it.
+IS_SONG = "(is_topic = 1 OR channel = 'Music Library Uploads' OR COALESCE(match, 'none') <> 'none')"
 
 
 # ---------------------------------------------------------------- database
@@ -475,16 +478,21 @@ def import_manual(con):
 def write_needs_csv(con):
     rows = con.execute(
         """SELECT s.video_id, s.artist, s.title FROM songs s
-           WHERE s.category_id = ? AND s.excluded = 0
+           WHERE s.category_id = ? AND s.excluded = 0 AND """ + IS_SONG + """
              AND NOT EXISTS (SELECT 1 FROM tempos t WHERE t.video_id = s.video_id)
            ORDER BY s.artist COLLATE NOCASE, s.title COLLATE NOCASE""", (MUSIC_CATEGORY,)).fetchall()
     with NEEDS_CSV.open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["video_id", "artist", "title", "link", "bpm"])
+        seen = set()
         for r in rows:
+            key = (norm(r["artist"]), norm(FEAT_RE.sub("", clean_title(r["title"]))))
+            if key in seen:         # same song liked twice: one BPM row is enough
+                continue
+            seen.add(key)
             w.writerow([r["video_id"], r["artist"], r["title"],
                         f"https://music.youtube.com/watch?v={r['video_id']}", ""])
-    return len(rows)
+    return len(seen)
 
 
 def import_upload_artists(con):
@@ -610,7 +618,7 @@ def cmd_swap(args):
     yt, con = youtube(), db()
     todo = con.execute(
         """SELECT * FROM songs WHERE category_id=? AND is_topic=0 AND swap_status IS NULL AND artist <> ''
-           AND excluded = 0
+           AND excluded = 0 AND """ + IS_SONG + """
            ORDER BY (channel = ?) DESC, liked_order""", (MUSIC_CATEGORY, UPLOADS)).fetchall()
     print(f"{len(todo)} music video uploads not yet swapped. Using up to {args.max} searches "
           f"({args.max * 100} quota units).")
@@ -699,7 +707,10 @@ def cmd_report(args):
     con = db()
     liked = con.execute("SELECT COUNT(*) FROM songs WHERE origin='liked'").fetchone()[0]
     excluded = con.execute("SELECT COUNT(*) FROM songs WHERE excluded=1").fetchone()[0]
-    music = con.execute("SELECT * FROM songs WHERE category_id=? AND excluded=0", (MUSIC_CATEGORY,)).fetchall()
+    videos = con.execute(f"SELECT COUNT(*) FROM songs WHERE category_id=? AND excluded=0 AND NOT {IS_SONG}",
+                         (MUSIC_CATEGORY,)).fetchone()[0]
+    music = con.execute(f"SELECT * FROM songs WHERE category_id=? AND excluded=0 AND {IS_SONG}",
+                        (MUSIC_CATEGORY,)).fetchall()
     tempos = chosen_tempos(con)
     have = [s for s in music if s["video_id"] in tempos]
     by_source, by_conf = {}, {}
@@ -717,7 +728,8 @@ def cmd_report(args):
     pairs = con.execute("SELECT COUNT(*) FROM pairs").fetchone()[0]
     print("Coverage report")
     print(f"  Liked videos:            {liked}")
-    print(f"  Music category songs:    {len(music)}  (non music likes are ignored; {excluded} excluded by you)")
+    print(f"  Songs:                   {len(music)}  ({videos} music videos that are not songs, "
+          f"{excluded} excluded by you)")
     pct = 100 * len(have) / len(music) if music else 0
     print(f"  With a tempo:            {len(have)}  ({pct:.1f}%)")
     for k, v in sorted(by_source.items()):
@@ -747,26 +759,39 @@ def cmd_report(args):
 def cmd_export(args):
     con = db()
     tempos = chosen_tempos(con)
-    songs = []
-    for s in con.execute("SELECT * FROM songs WHERE category_id=? AND excluded=0 ORDER BY liked_order",
-                         (MUSIC_CATEGORY,)):
+    songs, seen_ids, seen_names, dupes = [], set(), set(), 0
+    for s in con.execute(f"SELECT * FROM songs WHERE category_id=? AND excluded=0 AND {IS_SONG} "
+                         "ORDER BY liked_order", (MUSIC_CATEGORY,)):
         t = tempos.get(s["video_id"])
         if not t:
             continue      # rule 8: no tempo, never plays
         if s["channel"] == UPLOADS and s["swap_status"] != "swapped":
             continue      # private upload: cannot play in an embedded player
+        # The same song liked more than once (different uploads, or an upload swapped to a liked album track).
+        name = (norm(s["artist"]), norm(FEAT_RE.sub("", clean_title(s["title"]))))
+        if s["play_video_id"] in seen_ids or name in seen_names:
+            dupes += 1
+            continue
+        seen_ids.add(s["play_video_id"])
+        seen_names.add(name)
         songs.append({
             "id": s["play_video_id"], "likedId": s["video_id"], "liked": s["origin"] == "liked",
             "artist": s["artist"], "title": s["title"], "duration": s["play_duration_s"],
             "bpm": t[0], "bpmSource": t[1], "confidence": t[2],
         })
-    play_id = {s["likedId"]: s["id"] for s in songs}
+    # Pairs may point at a duplicate that was merged away, so map every video to its kept song.
+    kept = {(norm(s["artist"]), norm(FEAT_RE.sub("", clean_title(s["title"])))): s["id"] for s in songs}
+    play_id = {}
+    for r in con.execute("SELECT video_id, artist, title FROM songs"):
+        key = (norm(r["artist"]), norm(FEAT_RE.sub("", clean_title(r["title"]))))
+        if key in kept:
+            play_id[r["video_id"]] = kept[key]
     pairs = [[play_id[r["first_video_id"]], play_id[r["second_video_id"]]]
              for r in con.execute("SELECT * FROM pairs ORDER BY position")
              if r["first_video_id"] in play_id and r["second_video_id"] in play_id]
     LIBRARY_JSON.write_text(json.dumps({"version": 1, "generated": now(), "songs": songs, "pairs": pairs},
                                        ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"Wrote {len(songs)} songs and {len(pairs)} pairs to {LIBRARY_JSON}")
+    print(f"Wrote {len(songs)} songs and {len(pairs)} pairs to {LIBRARY_JSON} ({dupes} duplicates merged)")
 
 
 def cmd_all(args):

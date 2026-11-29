@@ -36,7 +36,10 @@ No server. Two parts:
    - OAuth Desktop client (`builder/client_secret.json`, gitignored).
    - Pulls liked songs from the Liked videos playlist (`playlistItems.list?playlistId=LL`, then `videos.list`
      by id, about 142 units). `videos.list?myRating=like` stops near 1,000 results, so it is not used.
-   - Only category 10 (Music) videos go in the library.
+   - Only category 10 (Music) videos are considered, and of those only real songs: Topic channel audio,
+     Gregory's uploads, or anything Deezer recognized. Lessons, interviews, podcasts and live videos are
+     tagged Music by their channels, so they are dropped this way.
+   - The same song liked from several releases is merged (same artist and title) in `library.json`.
    - Splits artist and title. "Artist - Topic" channels are official album audio.
    - "Music Library Uploads" are Gregory's private uploads: no artist in the API and they cannot play in an
      embedded player. Artist is guessed on Deezer (title plus exact length, library artists first, cover acts
@@ -117,7 +120,8 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
 - [x] App stays in Testing mode (Gregory, Nov 29, 2026): builder token expires after 7 days and the builder
       reopens the browser sign in when it does.
 - [ ] Phase 2 in progress (started Nov 29, 2026). Builder: `builder/build.py` (venv in `builder/.venv`).
-      First run: 3,516 likes, 3,222 music, 95.0% with a tempo, 5 Back to Back pairs.
+      After upload fixes: 3,516 likes, 3,154 songs, 97.7% with a tempo, 2,292 unique songs exported
+      (564 duplicates merged), 5 Back to Back pairs. Upload artists checked by Gregory (Nov 29, 2026).
       Swap: 51 of 385 done on day 1; run `swap` once per day until "Still to do: 0".
       Spot checks: 20 of 20 right (Nov 29, 2026; seed 1; 2 double time, Heroin Girl 151.4 vs about 150).
-      Waiting on Gregory: `uploads_check.csv` (artists), `needs_tempo.csv` (BPMs).
+      Waiting on Gregory: `needs_tempo.csv` (64 BPMs).
