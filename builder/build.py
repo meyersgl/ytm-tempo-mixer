@@ -24,6 +24,7 @@ import sys
 import time
 import unicodedata
 from datetime import datetime, timezone
+from html import unescape
 from pathlib import Path
 
 import requests
@@ -297,6 +298,11 @@ def same_artist(a, b):
     return len(ta & tb) / max(1, min(len(ta), len(tb))) >= 0.5
 
 
+def exact_title(a, b):
+    """Same song name after removing tags and featured artists; a live, acoustic or remix version differs."""
+    return norm(FEAT_RE.sub("", clean_title(a))) == norm(FEAT_RE.sub("", clean_title(b)))
+
+
 def same_title(a, b):
     a, b = norm(FEAT_RE.sub("", a)), norm(FEAT_RE.sub("", b))
     return bool(a and b) and (a == b or a in b or b in a)
@@ -319,8 +325,8 @@ def get_json(con, url, cache=True):
             wait = int(r.headers.get("Retry-After", "5") or 5)
             time.sleep(min(wait, 60))
             continue
-        if r.status_code == 404:
-            body = {"error": {"code": 404}}
+        if r.status_code in (400, 404):
+            body = {"error": {"code": r.status_code}}
             break
         if r.status_code >= 500:
             time.sleep(2 * (attempt + 1))
@@ -392,7 +398,10 @@ def recco_by_isrc(con, isrcs):
 
 def recco_by_search(con, artist, title, duration):
     from urllib.parse import quote
-    body = get_json(con, f"{RECCO}/track/search?searchText={quote(FEAT_RE.sub('', title))}&size=50")
+    text = FEAT_RE.sub("", title or "").strip()
+    if not text:
+        return None
+    body = get_json(con, f"{RECCO}/track/search?searchText={quote(text)}&size=50")
     for t in body.get("content", []) if isinstance(body, dict) else []:
         names = " ".join(a.get("name", "") for a in t.get("artists", []))
         dur = (t.get("durationMs") or 0) / 1000
@@ -513,7 +522,8 @@ def cmd_swap(args):
     for s in todo:
         if used >= args.max:
             break
-        query = f"{s['artist']} {s['title']}"
+        # Album versions on "Artist - Topic" channels say "Provided to YouTube by" in the description.
+        query = f'{s["artist"]} "{FEAT_RE.sub("", s["title"]).strip()}" "Provided to YouTube"'
         cache_key = "yt-search:" + query
         row = con.execute("SELECT body FROM http_cache WHERE url=?", (cache_key,)).fetchone()
         if row:
@@ -524,21 +534,34 @@ def cmd_swap(args):
             used += 1
             items = resp.get("items", [])
             con.execute("INSERT OR REPLACE INTO http_cache VALUES (?,?,?)", (cache_key, json.dumps(items), now()))
-        cands = [it for it in items if it["snippet"]["channelTitle"].endswith(" - Topic")
-                 and same_artist(s["artist"], clean_channel(it["snippet"]["channelTitle"]))
-                 and same_title(s["title"], it["snippet"]["title"])]
+        is_upload = s["channel"] == UPLOADS
+        cands = {}      # video_id -> max allowed length difference in seconds
+        for it in items:
+            ch, t = unescape(it["snippet"]["channelTitle"]), unescape(it["snippet"]["title"])
+            if not same_artist(s["artist"], clean_channel(ch)):
+                continue
+            if ch.endswith(" - Topic") and exact_title(s["title"], t):
+                # Uploads cannot play at all, so a different edit of the same song beats leaving it out.
+                cands[it["id"]["videoId"]] = 25 if is_upload else 5
+            elif is_upload and not ch.endswith(" - Topic"):
+                parts = DASH_RE.split(t, maxsplit=1)
+                if len(parts) == 2 and same_artist(s["artist"], parts[0]) and exact_title(s["title"], parts[1]):
+                    cands.setdefault(it["id"]["videoId"], 15.5)     # .5 marks "not a Topic version"
         best = None
         if cands:
-            vids = yt.videos().list(part="contentDetails",
-                                    id=",".join(c["id"]["videoId"] for c in cands)).execute()
-            target = s["deezer_duration_s"]
+            vids = yt.videos().list(part="contentDetails,status", id=",".join(cands)).execute()
+            # An upload is the album audio file, so its own length is the target; a music video has an intro.
+            target = s["duration_s"] if is_upload else s["deezer_duration_s"]
             for v in vids.get("items", []):
+                if v["status"].get("privacyStatus") != "public" or not v["status"].get("embeddable", True):
+                    continue
                 d = iso_seconds(v["contentDetails"]["duration"])
                 diff = abs(d - target) if target and d else 0
-                if target and diff > 5:
+                if target and diff > cands[v["id"]]:
                     continue
-                if best is None or diff < best[1]:
-                    best = (v["id"], diff, d)
+                rank = (cands[v["id"]] == 15.5, diff)    # Topic versions first, then closest length
+                if best is None or rank < best[1]:
+                    best = (v["id"], rank, d)
         if best:
             con.execute("UPDATE songs SET play_video_id=?, play_duration_s=?, swap_status='swapped' WHERE video_id=?",
                         (best[0], best[2], s["video_id"]))
