@@ -1,0 +1,632 @@
+"""YTM Tempo Mixer library builder.
+
+Runs on Gregory's PC. Reads liked songs from the YouTube Data API v3, finds each song's tempo
+(Deezer, then ReccoBeats, then manual entry), and exports builder/data/library.json for the web app.
+
+Commands (run from the repo root):
+    py builder\\build.py fetch            pull liked songs (about 1 quota unit per 50 songs)
+    py builder\\build.py pairs            read the Back to Back playlist
+    py builder\\build.py tempo            look up tempos, import/rewrite needs_tempo.csv
+    py builder\\build.py swap [--max N]   swap music videos for album versions (100 units per search)
+    py builder\\build.py report           coverage report and 20 random spot checks
+    py builder\\build.py export           write library.json
+    py builder\\build.py all              fetch, pairs, tempo, report, export (no swap)
+"""
+
+import argparse
+import csv
+import json
+import random
+import re
+import sqlite3
+import statistics
+import sys
+import time
+import unicodedata
+from datetime import datetime, timezone
+from pathlib import Path
+
+import requests
+
+HERE = Path(__file__).resolve().parent
+DATA = HERE / "data"
+DB_PATH = DATA / "library.db"
+NEEDS_CSV = DATA / "needs_tempo.csv"
+SPOT_CSV = DATA / "spot_check.csv"
+LIBRARY_JSON = DATA / "library.json"
+CLIENT_SECRET = HERE / "client_secret.json"
+TOKEN = HERE / "token.json"
+SCOPES = ["https://www.googleapis.com/auth/youtube.readonly"]
+
+DEEZER = "https://api.deezer.com"
+RECCO = "https://api.reccobeats.com/v1"
+HTTP = requests.Session()
+HTTP.headers["User-Agent"] = "ytm-tempo-mixer-builder/1.0"
+
+MUSIC_CATEGORY = "10"
+
+
+# ---------------------------------------------------------------- database
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS songs (
+    video_id       TEXT PRIMARY KEY,   -- the liked (or Back to Back) video
+    origin         TEXT NOT NULL,      -- liked | pair
+    liked_order    INTEGER,
+    yt_title       TEXT,
+    channel        TEXT,
+    channel_id     TEXT,
+    category_id    TEXT,
+    duration_s     INTEGER,
+    is_topic       INTEGER,
+    artist         TEXT,
+    title          TEXT,
+    play_video_id  TEXT,               -- album version after swap, else video_id
+    play_duration_s INTEGER,
+    swap_status    TEXT,               -- NULL | swapped | none_found
+    deezer_id      INTEGER,
+    deezer_duration_s INTEGER,
+    isrc           TEXT,
+    match          TEXT,               -- high | medium | low | none
+    tempo_checked  TEXT,               -- when the lookup last ran
+    fetched_at     TEXT
+);
+CREATE TABLE IF NOT EXISTS tempos (
+    video_id   TEXT NOT NULL,
+    source     TEXT NOT NULL,          -- deezer | reccobeats | manual
+    bpm        REAL NOT NULL,
+    confidence TEXT,
+    PRIMARY KEY (video_id, source)
+);
+CREATE TABLE IF NOT EXISTS pairs (
+    position        INTEGER PRIMARY KEY,
+    first_video_id  TEXT NOT NULL,
+    second_video_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS http_cache (
+    url        TEXT PRIMARY KEY,
+    body       TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+"""
+
+
+def db():
+    DATA.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DB_PATH)
+    con.row_factory = sqlite3.Row
+    con.executescript(SCHEMA)
+    return con
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# ---------------------------------------------------------------- YouTube
+
+def youtube():
+    from google.auth.exceptions import RefreshError
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+    from google_auth_oauthlib.flow import InstalledAppFlow
+    from googleapiclient.discovery import build
+
+    creds = None
+    if TOKEN.exists():
+        creds = Credentials.from_authorized_user_file(str(TOKEN), SCOPES)
+    if creds and creds.expired and creds.refresh_token:
+        try:
+            creds.refresh(Request())
+        except RefreshError:
+            # Testing mode apps get refresh tokens that expire after 7 days.
+            print("Saved Google sign in expired. Opening the browser to sign in again.")
+            creds = None
+    if not creds or not creds.valid:
+        if not CLIENT_SECRET.exists():
+            sys.exit(f"Missing {CLIENT_SECRET}. Download the Desktop OAuth client JSON there.")
+        flow = InstalledAppFlow.from_client_secrets_file(str(CLIENT_SECRET), SCOPES)
+        creds = flow.run_local_server(port=0, prompt="consent")
+    TOKEN.write_text(creds.to_json(), encoding="utf-8")
+    return build("youtube", "v3", credentials=creds, cache_discovery=False)
+
+
+ISO_DUR = re.compile(r"P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?")
+
+
+def iso_seconds(text):
+    m = ISO_DUR.fullmatch(text or "")
+    if not m:
+        return None
+    d, h, mi, s = (int(x) if x else 0 for x in m.groups())
+    return d * 86400 + h * 3600 + mi * 60 + s
+
+
+def upsert_video(con, item, origin, order=None):
+    sn, cd = item["snippet"], item.get("contentDetails", {})
+    channel = sn.get("channelTitle", "")
+    is_topic = channel.endswith(" - Topic")
+    artist, title = split_artist_title(sn.get("title", ""), channel, is_topic)
+    dur = iso_seconds(cd.get("duration"))
+    con.execute(
+        """INSERT INTO songs (video_id, origin, liked_order, yt_title, channel, channel_id, category_id,
+                              duration_s, is_topic, artist, title, play_video_id, play_duration_s, fetched_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(video_id) DO UPDATE SET
+               origin = CASE WHEN songs.origin = 'liked' THEN 'liked' ELSE excluded.origin END,
+               liked_order = COALESCE(excluded.liked_order, songs.liked_order),
+               yt_title = excluded.yt_title, channel = excluded.channel, channel_id = excluded.channel_id,
+               category_id = excluded.category_id, duration_s = excluded.duration_s,
+               is_topic = excluded.is_topic, artist = excluded.artist, title = excluded.title,
+               fetched_at = excluded.fetched_at""",
+        (item["id"], origin, order, sn.get("title"), channel, sn.get("channelId"), sn.get("categoryId"),
+         dur, int(is_topic), artist, title, item["id"], dur, now()),
+    )
+
+
+def cmd_fetch(args):
+    yt, con = youtube(), db()
+    token, order, pages = None, 0, 0
+    while True:
+        resp = yt.videos().list(part="snippet,contentDetails", myRating="like",
+                                maxResults=50, pageToken=token).execute()
+        pages += 1
+        for item in resp.get("items", []):
+            upsert_video(con, item, "liked", order)
+            order += 1
+        con.commit()
+        total = resp.get("pageInfo", {}).get("totalResults")
+        print(f"  page {pages}: {order} videos so far (API says {total} total)")
+        token = resp.get("nextPageToken")
+        if not token:
+            break
+    music = con.execute("SELECT COUNT(*) FROM songs WHERE origin='liked' AND category_id=?",
+                        (MUSIC_CATEGORY,)).fetchone()[0]
+    print(f"Fetched {order} liked videos in {pages} pages ({pages} quota units). {music} are in the Music category.")
+
+
+def cmd_pairs(args):
+    yt, con = youtube(), db()
+    name = args.playlist.casefold()
+    playlists, token = [], None
+    while True:
+        resp = yt.playlists().list(part="snippet", mine=True, maxResults=50, pageToken=token).execute()
+        playlists += resp.get("items", [])
+        token = resp.get("nextPageToken")
+        if not token:
+            break
+    match = [p for p in playlists if p["snippet"]["title"].casefold() == name]
+    if not match:
+        titles = ", ".join(sorted(p["snippet"]["title"] for p in playlists)) or "(none)"
+        sys.exit(f'No playlist named "{args.playlist}". Your playlists: {titles}')
+    pl_id = match[0]["id"]
+    ids, token = [], None
+    while True:
+        resp = yt.playlistItems().list(part="contentDetails", playlistId=pl_id, maxResults=50,
+                                       pageToken=token).execute()
+        ids += [it["contentDetails"]["videoId"] for it in resp.get("items", [])]
+        token = resp.get("nextPageToken")
+        if not token:
+            break
+    # Make sure every pair song is in the songs table, even if it is not liked.
+    known = {r[0] for r in con.execute("SELECT video_id FROM songs")}
+    missing = [v for v in dict.fromkeys(ids) if v not in known]
+    for i in range(0, len(missing), 50):
+        resp = yt.videos().list(part="snippet,contentDetails", id=",".join(missing[i:i + 50])).execute()
+        for item in resp.get("items", []):
+            upsert_video(con, item, "pair")
+    con.execute("DELETE FROM pairs")
+    for pos in range(0, len(ids) - 1, 2):
+        con.execute("INSERT INTO pairs VALUES (?,?,?)", (pos // 2, ids[pos], ids[pos + 1]))
+    con.commit()
+    odd = " The last song has no partner and was skipped." if len(ids) % 2 else ""
+    print(f'"{match[0]["snippet"]["title"]}": {len(ids)} songs, {len(ids) // 2} pairs, '
+          f"{len(missing)} not in your likes added.{odd}")
+
+
+# ---------------------------------------------------------------- artist and title
+
+TAG_WORDS = (r"official|video|audio|lyric|lyrics|visuali[sz]er|\bhd\b|\b4k\b|\bhq\b|\bmv\b|clip|"
+             r"explicit|remaster(?:ed)?|music video|performance video|color coded")
+TAG_RE = re.compile(r"\s*[\(\[\{][^\)\]\}]*(?:" + TAG_WORDS + r")[^\)\]\}]*[\)\]\}]", re.I)
+FEAT_RE = re.compile(r"\s*[\(\[]?\s*\b(?:feat\.?|ft\.?|featuring)\s+[^\)\]]*[\)\]]?", re.I)
+DASH_RE = re.compile(r"\s+[-–—]\s+")
+
+
+def clean_title(t):
+    t = TAG_RE.sub("", t)
+    t = re.split(r"\s+[|/]{1,2}\s+", t)[0]
+    return re.sub(r"\s+", " ", t).strip(" -\"'")
+
+
+def clean_channel(c):
+    c = re.sub(r" - Topic$", "", c)
+    c = re.sub(r"\s*(VEVO|Official|Music)$", "", c, flags=re.I)
+    return c.strip()
+
+
+def split_artist_title(yt_title, channel, is_topic):
+    if is_topic:
+        return clean_channel(channel), clean_title(yt_title)
+    parts = DASH_RE.split(yt_title, maxsplit=1)
+    if len(parts) == 2:
+        return parts[0].strip(), clean_title(parts[1])
+    return clean_channel(channel), clean_title(yt_title)
+
+
+def norm(s):
+    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
+    s = s.replace("&", " and ")
+    s = re.sub(r"^the\s+", "", s)
+    return re.sub(r"[^a-z0-9]+", " ", s).strip()
+
+
+def same_artist(a, b):
+    a, b = norm(a), norm(b)
+    if not a or not b:
+        return False
+    if a in b or b in a:
+        return True
+    ta, tb = set(a.split()), set(b.split())
+    return len(ta & tb) / max(1, min(len(ta), len(tb))) >= 0.5
+
+
+def same_title(a, b):
+    a, b = norm(FEAT_RE.sub("", a)), norm(FEAT_RE.sub("", b))
+    return bool(a and b) and (a == b or a in b or b in a)
+
+
+# ---------------------------------------------------------------- HTTP with cache
+
+def get_json(con, url, cache=True):
+    if cache:
+        row = con.execute("SELECT body FROM http_cache WHERE url=?", (url,)).fetchone()
+        if row:
+            return json.loads(row[0])
+    for attempt in range(6):
+        try:
+            r = HTTP.get(url, timeout=20)
+        except requests.RequestException:
+            time.sleep(2 * (attempt + 1))
+            continue
+        if r.status_code == 429:
+            wait = int(r.headers.get("Retry-After", "5") or 5)
+            time.sleep(min(wait, 60))
+            continue
+        if r.status_code == 404:
+            body = {"error": {"code": 404}}
+            break
+        if r.status_code >= 500:
+            time.sleep(2 * (attempt + 1))
+            continue
+        r.raise_for_status()
+        body = r.json()
+        err = body.get("error") if isinstance(body, dict) else None
+        if err and err.get("code") == 4:       # Deezer: quota limit exceeded
+            time.sleep(5)
+            continue
+        break
+    else:
+        raise RuntimeError(f"Gave up on {url}")
+    if url.startswith(DEEZER):
+        time.sleep(0.12)                        # stay under Deezer's request rate
+    if cache:
+        con.execute("INSERT OR REPLACE INTO http_cache VALUES (?,?,?)", (url, json.dumps(body), now()))
+    return body
+
+
+# ---------------------------------------------------------------- tempo lookup
+
+def deezer_find(con, artist, title, duration):
+    """Return (track, match) for the best Deezer result, or (None, 'none')."""
+    from urllib.parse import quote
+    queries = [f'artist:"{artist}" track:"{FEAT_RE.sub("", title)}"', f"{artist} {FEAT_RE.sub('', title)}"]
+    best = None
+    for q in queries:
+        res = get_json(con, f"{DEEZER}/search?q={quote(q)}&limit=25").get("data", [])
+        for t in res:
+            if not same_artist(artist, t["artist"]["name"]) or not same_title(title, t["title"]):
+                continue
+            diff = abs(t["duration"] - duration) if duration else 999
+            if best is None or diff < best[1]:
+                best = (t, diff)
+        if best and best[1] <= 3:
+            break
+    if not best:
+        return None, "none"
+    diff = best[1]
+    return best[0], "high" if diff <= 3 else "medium" if diff <= 15 else "low"
+
+
+def recco_by_isrc(con, isrcs):
+    """Look up tempos for a list of ISRCs. Returns {isrc: median tempo}."""
+    out = {}
+    for i in range(0, len(isrcs), 20):
+        chunk = isrcs[i:i + 20]
+        body = get_json(con, f"{RECCO}/audio-features?ids={','.join(chunk)}")
+        found = {}
+        for row in body.get("content", []) if isinstance(body, dict) else []:
+            if row.get("isrc") and row.get("tempo"):
+                found.setdefault(row["isrc"].upper(), []).append(row["tempo"])
+        for isrc, temps in found.items():
+            out[isrc] = round(statistics.median(temps), 1)
+    return out
+
+
+def recco_by_search(con, artist, title, duration):
+    from urllib.parse import quote
+    body = get_json(con, f"{RECCO}/track/search?searchText={quote(FEAT_RE.sub('', title))}&size=50")
+    for t in body.get("content", []) if isinstance(body, dict) else []:
+        names = " ".join(a.get("name", "") for a in t.get("artists", []))
+        dur = (t.get("durationMs") or 0) / 1000
+        if same_artist(artist, names) and same_title(title, t.get("trackTitle", "")) and \
+                (not duration or abs(dur - duration) <= 5):
+            feats = get_json(con, f"{RECCO}/track/{t['id']}/audio-features")
+            if isinstance(feats, dict) and feats.get("tempo"):
+                return round(feats["tempo"], 1)
+    return None
+
+
+def set_tempo(con, vid, source, bpm, confidence):
+    con.execute("INSERT OR REPLACE INTO tempos VALUES (?,?,?,?)", (vid, source, bpm, confidence))
+
+
+def tempo_agrees(a, b, tol=0.04):
+    return any(abs(a * f - b) <= b * tol for f in (1, 2, 0.5))
+
+
+def import_manual(con):
+    if not NEEDS_CSV.exists():
+        return 0
+    n = 0
+    with NEEDS_CSV.open(encoding="utf-8-sig", newline="") as f:
+        for row in csv.DictReader(f):
+            bpm = (row.get("bpm") or "").strip()
+            if not bpm:
+                continue
+            try:
+                value = float(bpm)
+            except ValueError:
+                print(f"  skipped bad BPM {bpm!r} for {row.get('artist')} / {row.get('title')}")
+                continue
+            if 40 <= value <= 250:
+                set_tempo(con, row["video_id"], "manual", value, "manual")
+                n += 1
+    con.commit()
+    return n
+
+
+def write_needs_csv(con):
+    rows = con.execute(
+        """SELECT s.video_id, s.artist, s.title FROM songs s
+           WHERE s.category_id = ? AND NOT EXISTS (SELECT 1 FROM tempos t WHERE t.video_id = s.video_id)
+           ORDER BY s.artist COLLATE NOCASE, s.title COLLATE NOCASE""", (MUSIC_CATEGORY,)).fetchall()
+    with NEEDS_CSV.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["video_id", "artist", "title", "link", "bpm"])
+        for r in rows:
+            w.writerow([r["video_id"], r["artist"], r["title"],
+                        f"https://music.youtube.com/watch?v={r['video_id']}", ""])
+    return len(rows)
+
+
+def cmd_tempo(args):
+    con = db()
+    manual = import_manual(con)
+    if manual:
+        print(f"Imported {manual} manual BPMs from {NEEDS_CSV.name}.")
+    where = "category_id = ?" + ("" if args.recheck else " AND tempo_checked IS NULL")
+    songs = con.execute(f"SELECT * FROM songs WHERE {where} ORDER BY liked_order", (MUSIC_CATEGORY,)).fetchall()
+    print(f"Looking up {len(songs)} songs on Deezer...")
+    for n, s in enumerate(songs, 1):
+        track, match = deezer_find(con, s["artist"], s["title"], s["play_duration_s"])
+        if track:
+            detail = get_json(con, f"{DEEZER}/track/{track['id']}")
+            isrc = (detail.get("isrc") or track.get("isrc") or "").upper() or None
+            con.execute("UPDATE songs SET deezer_id=?, deezer_duration_s=?, isrc=?, match=? WHERE video_id=?",
+                        (track["id"], track["duration"], isrc, match, s["video_id"]))
+            if detail.get("bpm"):
+                set_tempo(con, s["video_id"], "deezer", round(float(detail["bpm"]), 1), match)
+        else:
+            con.execute("UPDATE songs SET match='none' WHERE video_id=?", (s["video_id"],))
+        con.execute("UPDATE songs SET tempo_checked=? WHERE video_id=?", (now(), s["video_id"]))
+        if n % 25 == 0:
+            con.commit()
+            print(f"  {n}/{len(songs)}")
+    con.commit()
+
+    # ReccoBeats for every song with an ISRC: fills gaps and cross checks Deezer.
+    rows = con.execute("SELECT video_id, isrc, match FROM songs WHERE isrc IS NOT NULL AND category_id=?",
+                       (MUSIC_CATEGORY,)).fetchall()
+    print(f"Checking {len(rows)} ISRCs on ReccoBeats...")
+    tempos = recco_by_isrc(con, sorted({r["isrc"] for r in rows}))
+    for r in rows:
+        if r["isrc"] in tempos:
+            set_tempo(con, r["video_id"], "reccobeats", tempos[r["isrc"]], r["match"])
+    con.commit()
+
+    # ReccoBeats text search for songs Deezer could not match.
+    left = con.execute(
+        """SELECT * FROM songs s WHERE category_id=? AND match='none'
+           AND NOT EXISTS (SELECT 1 FROM tempos t WHERE t.video_id=s.video_id)""", (MUSIC_CATEGORY,)).fetchall()
+    print(f"Searching ReccoBeats for {len(left)} songs Deezer did not match...")
+    for s in left:
+        bpm = recco_by_search(con, s["artist"], s["title"], s["play_duration_s"])
+        if bpm:
+            set_tempo(con, s["video_id"], "reccobeats", bpm, "low")
+    con.commit()
+
+    missing = write_needs_csv(con)
+    print(f"Done. {missing} songs still need a tempo: fill the bpm column in {NEEDS_CSV} and rerun tempo.")
+
+
+# ---------------------------------------------------------------- swap music videos
+
+def cmd_swap(args):
+    yt, con = youtube(), db()
+    todo = con.execute(
+        """SELECT * FROM songs WHERE category_id=? AND is_topic=0 AND swap_status IS NULL
+           ORDER BY liked_order""", (MUSIC_CATEGORY,)).fetchall()
+    print(f"{len(todo)} music video uploads not yet swapped. Using up to {args.max} searches "
+          f"({args.max * 100} quota units).")
+    used = swapped = 0
+    for s in todo:
+        if used >= args.max:
+            break
+        query = f"{s['artist']} {s['title']}"
+        cache_key = "yt-search:" + query
+        row = con.execute("SELECT body FROM http_cache WHERE url=?", (cache_key,)).fetchone()
+        if row:
+            items = json.loads(row[0])
+        else:
+            resp = yt.search().list(part="snippet", q=query, type="video", videoCategoryId=MUSIC_CATEGORY,
+                                    maxResults=10).execute()
+            used += 1
+            items = resp.get("items", [])
+            con.execute("INSERT OR REPLACE INTO http_cache VALUES (?,?,?)", (cache_key, json.dumps(items), now()))
+        cands = [it for it in items if it["snippet"]["channelTitle"].endswith(" - Topic")
+                 and same_artist(s["artist"], clean_channel(it["snippet"]["channelTitle"]))
+                 and same_title(s["title"], it["snippet"]["title"])]
+        best = None
+        if cands:
+            vids = yt.videos().list(part="contentDetails",
+                                    id=",".join(c["id"]["videoId"] for c in cands)).execute()
+            target = s["deezer_duration_s"]
+            for v in vids.get("items", []):
+                d = iso_seconds(v["contentDetails"]["duration"])
+                diff = abs(d - target) if target and d else 0
+                if target and diff > 5:
+                    continue
+                if best is None or diff < best[1]:
+                    best = (v["id"], diff, d)
+        if best:
+            con.execute("UPDATE songs SET play_video_id=?, play_duration_s=?, swap_status='swapped' WHERE video_id=?",
+                        (best[0], best[2], s["video_id"]))
+            swapped += 1
+        else:
+            con.execute("UPDATE songs SET swap_status='none_found' WHERE video_id=?", (s["video_id"],))
+        con.commit()
+    left = con.execute("SELECT COUNT(*) FROM songs WHERE category_id=? AND is_topic=0 AND swap_status IS NULL",
+                       (MUSIC_CATEGORY,)).fetchone()[0]
+    print(f"Swapped {swapped}. Searches used: {used} ({used * 100} units). Still to do: {left}.")
+
+
+# ---------------------------------------------------------------- choose, report, export
+
+def chosen_tempos(con):
+    """Return {video_id: (bpm, source, confidence)} using manual, then Deezer, then ReccoBeats."""
+    by_vid = {}
+    for r in con.execute("SELECT * FROM tempos"):
+        by_vid.setdefault(r["video_id"], {})[r["source"]] = r
+    out = {}
+    for vid, src in by_vid.items():
+        if "manual" in src:
+            out[vid] = (src["manual"]["bpm"], "manual", "manual")
+            continue
+        dz, rb = src.get("deezer"), src.get("reccobeats")
+        pick = dz or rb
+        conf = pick["confidence"] or "low"
+        if dz and rb:
+            conf = "high" if tempo_agrees(dz["bpm"], rb["bpm"]) and conf != "low" else "check"
+        out[vid] = (pick["bpm"], pick["source"], conf)
+    return out
+
+
+def cmd_report(args):
+    con = db()
+    liked = con.execute("SELECT COUNT(*) FROM songs WHERE origin='liked'").fetchone()[0]
+    music = con.execute("SELECT * FROM songs WHERE category_id=?", (MUSIC_CATEGORY,)).fetchall()
+    tempos = chosen_tempos(con)
+    have = [s for s in music if s["video_id"] in tempos]
+    by_source, by_conf = {}, {}
+    for s in have:
+        bpm, src, conf = tempos[s["video_id"]]
+        by_source[src] = by_source.get(src, 0) + 1
+        by_conf[conf] = by_conf.get(conf, 0) + 1
+    mv = sum(1 for s in music if not s["is_topic"])
+    swapped = sum(1 for s in music if s["swap_status"] == "swapped")
+    none_found = sum(1 for s in music if s["swap_status"] == "none_found")
+    pairs = con.execute("SELECT COUNT(*) FROM pairs").fetchone()[0]
+    print("Coverage report")
+    print(f"  Liked videos:            {liked}")
+    print(f"  Music category songs:    {len(music)}  (non music likes are ignored)")
+    pct = 100 * len(have) / len(music) if music else 0
+    print(f"  With a tempo:            {len(have)}  ({pct:.1f}%)")
+    for k, v in sorted(by_source.items()):
+        print(f"      from {k:<11} {v}")
+    for k, v in sorted(by_conf.items()):
+        print(f"      confidence {k:<7} {v}")
+    print(f"  Still need a tempo:      {len(music) - len(have)}  (see {NEEDS_CSV.name})")
+    print(f"  Music video uploads:     {mv}  (swapped {swapped}, no album version {none_found}, "
+          f"not checked {mv - swapped - none_found})")
+    print(f"  Back to Back pairs:      {pairs}")
+
+    pool = [s for s in have if tempos[s["video_id"]][1] != "manual"]
+    random.seed(args.seed)
+    sample = random.sample(pool, min(20, len(pool)))
+    with SPOT_CSV.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["artist", "title", "bpm", "source", "confidence", "link", "correct (y/n)"])
+        for s in sample:
+            bpm, src, conf = tempos[s["video_id"]]
+            w.writerow([s["artist"], s["title"], bpm, src, conf,
+                        f"https://music.youtube.com/watch?v={s['play_video_id']}", ""])
+    print(f"Wrote {len(sample)} spot checks to {SPOT_CSV}")
+
+
+def cmd_export(args):
+    con = db()
+    tempos = chosen_tempos(con)
+    songs = []
+    for s in con.execute("SELECT * FROM songs WHERE category_id=? ORDER BY liked_order", (MUSIC_CATEGORY,)):
+        t = tempos.get(s["video_id"])
+        if not t:
+            continue      # rule 8: no tempo, never plays
+        songs.append({
+            "id": s["play_video_id"], "likedId": s["video_id"], "liked": s["origin"] == "liked",
+            "artist": s["artist"], "title": s["title"], "duration": s["play_duration_s"],
+            "bpm": t[0], "bpmSource": t[1], "confidence": t[2],
+        })
+    play_id = {s["likedId"]: s["id"] for s in songs}
+    pairs = [[play_id[r["first_video_id"]], play_id[r["second_video_id"]]]
+             for r in con.execute("SELECT * FROM pairs ORDER BY position")
+             if r["first_video_id"] in play_id and r["second_video_id"] in play_id]
+    LIBRARY_JSON.write_text(json.dumps({"version": 1, "generated": now(), "songs": songs, "pairs": pairs},
+                                       ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"Wrote {len(songs)} songs and {len(pairs)} pairs to {LIBRARY_JSON}")
+
+
+def cmd_all(args):
+    cmd_fetch(args)
+    try:
+        cmd_pairs(args)
+    except SystemExit as e:
+        print(e)
+    cmd_tempo(args)
+    cmd_report(args)
+    cmd_export(args)
+
+
+def main():
+    p = argparse.ArgumentParser(description="YTM Tempo Mixer library builder")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("fetch")
+    for name in ("pairs", "all"):
+        sp = sub.add_parser(name)
+        sp.add_argument("--playlist", default="Back to Back")
+    for name in ("tempo", "all"):
+        sp = sub.choices[name] if name in sub.choices else sub.add_parser(name)
+        sp.add_argument("--recheck", action="store_true", help="look up songs already checked")
+    sp = sub.add_parser("swap")
+    sp.add_argument("--max", type=int, default=90, help="max search.list calls (100 units each)")
+    for name in ("report", "all"):
+        sp = sub.choices[name] if name in sub.choices else sub.add_parser(name)
+        sp.add_argument("--seed", type=int, default=None)
+    sub.add_parser("export")
+    args = p.parse_args()
+    {"fetch": cmd_fetch, "pairs": cmd_pairs, "tempo": cmd_tempo, "swap": cmd_swap,
+     "report": cmd_report, "export": cmd_export, "all": cmd_all}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()
