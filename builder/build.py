@@ -34,6 +34,7 @@ DATA = HERE / "data"
 DB_PATH = DATA / "library.db"
 NEEDS_CSV = DATA / "needs_tempo.csv"
 SPOT_CSV = DATA / "spot_check.csv"
+UPLOADS_CSV = DATA / "uploads_check.csv"
 LIBRARY_JSON = DATA / "library.json"
 CLIENT_SECRET = HERE / "client_secret.json"
 TOKEN = HERE / "token.json"
@@ -97,6 +98,9 @@ def db():
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(songs)")}
+    if "artist_manual" not in cols:      # artist typed by Gregory in uploads_check.csv
+        con.execute("ALTER TABLE songs ADD COLUMN artist_manual TEXT")
     return con
 
 
@@ -159,7 +163,8 @@ def upsert_video(con, item, origin, order=None):
                yt_title = excluded.yt_title, channel = excluded.channel, channel_id = excluded.channel_id,
                category_id = excluded.category_id, duration_s = excluded.duration_s,
                is_topic = excluded.is_topic, title = excluded.title,
-               artist = CASE WHEN excluded.artist = '' AND COALESCE(songs.artist, '') NOT IN ('', 'Music Library Uploads')
+               artist = CASE WHEN songs.artist_manual IS NOT NULL THEN songs.artist_manual
+                             WHEN excluded.artist = '' AND COALESCE(songs.artist, '') NOT IN ('', 'Music Library Uploads')
                              THEN songs.artist ELSE excluded.artist END,
                fetched_at = excluded.fetched_at""",
         (item["id"], origin, order, sn.get("title"), channel, sn.get("channelId"), sn.get("categoryId"),
@@ -349,6 +354,20 @@ def get_json(con, url, cache=True):
 
 # ---------------------------------------------------------------- tempo lookup
 
+COVER_RE = re.compile(r"karaoke|tribute|backing track|string quartet|lullaby|cover|players|"
+                      r"made famous|in the style of|instrumental|piano|orchestra|8.?bit", re.I)
+_LIB_ARTISTS = None
+
+
+def upload_score(con, track):
+    global _LIB_ARTISTS
+    if _LIB_ARTISTS is None:
+        _LIB_ARTISTS = {norm(r[0]) for r in con.execute(
+            "SELECT artist FROM songs WHERE artist <> '' AND channel <> ?", (UPLOADS,))}
+    name = track["artist"]["name"]
+    return (norm(name) in _LIB_ARTISTS, not COVER_RE.search(name), track.get("rank", 0))
+
+
 def deezer_find(con, artist, title, duration):
     """Return (track, match) for the best Deezer result, or (None, 'none')."""
     from urllib.parse import quote
@@ -367,7 +386,13 @@ def deezer_find(con, artist, title, duration):
             if artist and not same_artist(artist, t["artist"]["name"]):
                 continue
             diff = abs(t["duration"] - duration) if duration else 999
-            if not artist and diff > 2:
+            if not artist:
+                # Covers and karaoke share a title and length. Prefer artists already in the library,
+                # then anything that is not a cover act, then Deezer popularity.
+                if diff <= 2:
+                    score = upload_score(con, t)
+                    if best is None or score > best[2]:
+                        best = (t, diff, score)
                 continue
             if best is None or diff < best[1]:     # ties keep Deezer's rank order
                 best = (t, diff)
@@ -376,6 +401,8 @@ def deezer_find(con, artist, title, duration):
     if not best:
         return None, "none"
     if not artist:
+        if not best[2][1]:          # best guess is a karaoke or cover act: leave the artist unknown
+            return None, "none"
         return best[0], "medium"
     diff = best[1]
     return best[0], "high" if diff <= 3 else "medium" if diff <= 15 else "low"
@@ -457,8 +484,50 @@ def write_needs_csv(con):
     return len(rows)
 
 
+def import_upload_artists(con):
+    """Read artists Gregory typed in uploads_check.csv; a changed artist redoes that song's lookups."""
+    if not UPLOADS_CSV.exists():
+        return 0
+    n = 0
+    with UPLOADS_CSV.open(encoding="utf-8-sig", newline="") as f:
+        for row in csv.DictReader(f):
+            typed = (row.get("correct_artist") or "").strip()
+            if not typed:
+                continue
+            cur = con.execute("SELECT artist, artist_manual FROM songs WHERE video_id=?", (row["video_id"],)).fetchone()
+            if not cur or cur["artist_manual"] == typed:
+                continue
+            con.execute("DELETE FROM tempos WHERE video_id=? AND source<>'manual'", (row["video_id"],))
+            con.execute("""UPDATE songs SET artist=?, artist_manual=?, deezer_id=NULL, deezer_duration_s=NULL,
+                           isrc=NULL, match=NULL, tempo_checked=NULL, swap_status=NULL,
+                           play_video_id=video_id, play_duration_s=duration_s WHERE video_id=?""",
+                        (typed, typed, row["video_id"]))
+            n += 1
+    con.commit()
+    return n
+
+
+def write_uploads_csv(con):
+    """Uploads whose artist is unknown or not elsewhere in the library, for Gregory to check."""
+    rows = con.execute(
+        """SELECT u.video_id, u.title, u.artist FROM songs u
+           WHERE u.channel = ? AND u.artist_manual IS NULL AND (u.artist = '' OR lower(u.artist) NOT IN
+                 (SELECT lower(artist) FROM songs WHERE channel <> ? AND artist <> ''))
+           ORDER BY u.artist = '' DESC, u.title COLLATE NOCASE""", (UPLOADS, UPLOADS)).fetchall()
+    with UPLOADS_CSV.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["video_id", "title", "guessed_artist", "correct_artist", "link"])
+        for r in rows:
+            w.writerow([r["video_id"], r["title"], r["artist"], "",
+                        f"https://music.youtube.com/watch?v={r['video_id']}"])
+    return len(rows)
+
+
 def cmd_tempo(args):
     con = db()
+    fixed = import_upload_artists(con)
+    if fixed:
+        print(f"Imported {fixed} artists from {UPLOADS_CSV.name}.")
     manual = import_manual(con)
     if manual:
         print(f"Imported {manual} manual BPMs from {NEEDS_CSV.name}.")
@@ -506,7 +575,9 @@ def cmd_tempo(args):
     con.commit()
 
     missing = write_needs_csv(con)
-    print(f"Done. {missing} songs still need a tempo: fill the bpm column in {NEEDS_CSV} and rerun tempo.")
+    review = write_uploads_csv(con)
+    print(f"Done. {missing} songs still need a tempo: fill the bpm column in {NEEDS_CSV}.")
+    print(f"{review} uploads need an artist check: fill correct_artist in {UPLOADS_CSV}. Then rerun tempo.")
 
 
 # ---------------------------------------------------------------- swap music videos
@@ -590,7 +661,11 @@ def chosen_tempos(con):
         pick = dz or rb
         conf = pick["confidence"] or "low"
         if dz and rb:
-            conf = "high" if tempo_agrees(dz["bpm"], rb["bpm"]) and conf != "low" else "check"
+            if tempo_agrees(dz["bpm"], rb["bpm"]):
+                conf = "high" if conf != "low" else "low"
+            else:
+                # Gregory's call (Nov 29, 2026): when the two disagree, ReccoBeats wins.
+                pick, conf = rb, "disagree"
         out[vid] = (pick["bpm"], pick["source"], conf)
     return out
 

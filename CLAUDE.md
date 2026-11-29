@@ -34,11 +34,19 @@ No server. Two parts:
 
 1. `builder/` (Python, runs on Gregory's PC)
    - OAuth Desktop client (`builder/client_secret.json`, gitignored).
-   - Pulls liked songs with `videos.list?myRating=like` (about 60 pages).
+   - Pulls liked songs from the Liked videos playlist (`playlistItems.list?playlistId=LL`, then `videos.list`
+     by id, about 142 units). `videos.list?myRating=like` stops near 1,000 results, so it is not used.
+   - Only category 10 (Music) videos go in the library.
    - Splits artist and title. "Artist - Topic" channels are official album audio.
-   - Swaps music video uploads for the album version via `search.list` (100 units each, so batches
-     run over several days; cache every result).
-   - Tempo lookup order: Deezer search (match on length, measured BPM), then ReccoBeats, then manual.
+   - "Music Library Uploads" are Gregory's private uploads: no artist in the API and they cannot play in an
+     embedded player. Artist is guessed on Deezer (title plus exact length, library artists first, cover acts
+     rejected); risky guesses go to `builder/data/uploads_check.csv` for Gregory to correct. Unswapped uploads
+     are left out of `library.json`.
+   - Swaps music video uploads and private uploads (uploads first) for the album version via `search.list`
+     with `"Provided to YouTube"` in the query (100 units each, 90 per day by default; every result cached).
+   - Tempo lookup: Deezer search (artist, title, length) gives the ISRC and Deezer BPM (often 0); ReccoBeats
+     `/v1/audio-features?ids=<ISRC>` (up to 40 per call) gives `tempo`. Manual beats both. Deezer first when
+     they agree; ReccoBeats wins when they disagree (Gregory's call, Nov 29, 2026).
    - Songs with no tempo go to `builder/data/needs_tempo.csv` (artist, title, link, empty BPM column).
      Gregory fills in BPM; the builder reads it back as source `manual`.
    - Stores everything in SQLite (`builder/data/library.db`): tables `songs`, `tempos` (source, bpm,
@@ -106,5 +114,9 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
       (adding it failed as "ineligible" until Branding was complete)
 - [x] Phase 1 done (Nov 29, 2026): sign in test on `index.html` shows the channel name on PC (localhost:8000) and phone (live site)
 
-Next for Claude Code: start Phase 2 (builder). Gregory chose to keep the app in Testing mode (Nov 29, 2026), so
-Desktop refresh tokens expire after 7 days: the builder must handle an expired token by rerunning the browser sign in.
+- [x] App stays in Testing mode (Gregory, Nov 29, 2026): builder token expires after 7 days and the builder
+      reopens the browser sign in when it does.
+- [ ] Phase 2 in progress (started Nov 29, 2026). Builder: `builder/build.py` (venv in `builder/.venv`).
+      First run: 3,516 likes, 3,222 music, 95.0% with a tempo, 5 Back to Back pairs.
+      Swap: 51 of 385 done on day 1; run `swap` once per day until "Still to do: 0".
+      Waiting on Gregory: `spot_check.csv` (20), `uploads_check.csv` (artists), `needs_tempo.csv` (BPMs).
