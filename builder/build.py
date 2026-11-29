@@ -157,7 +157,9 @@ def upsert_video(con, item, origin, order=None):
                liked_order = COALESCE(excluded.liked_order, songs.liked_order),
                yt_title = excluded.yt_title, channel = excluded.channel, channel_id = excluded.channel_id,
                category_id = excluded.category_id, duration_s = excluded.duration_s,
-               is_topic = excluded.is_topic, artist = excluded.artist, title = excluded.title,
+               is_topic = excluded.is_topic, title = excluded.title,
+               artist = CASE WHEN excluded.artist = '' AND COALESCE(songs.artist, '') NOT IN ('', 'Music Library Uploads')
+                             THEN songs.artist ELSE excluded.artist END,
                fetched_at = excluded.fetched_at""",
         (item["id"], origin, order, sn.get("title"), channel, sn.get("channelId"), sn.get("categoryId"),
          dur, int(is_topic), artist, title, item["id"], dur, now()),
@@ -165,24 +167,43 @@ def upsert_video(con, item, origin, order=None):
 
 
 def cmd_fetch(args):
+    # videos.list?myRating=like stops at about 1,000 results, so read the Liked videos playlist ("LL")
+    # for the full list of IDs, then get details 50 at a time.
     yt, con = youtube(), db()
-    token, order, pages = None, 0, 0
+    ids, token, units = [], None, 0
     while True:
-        resp = yt.videos().list(part="snippet,contentDetails", myRating="like",
-                                maxResults=50, pageToken=token).execute()
-        pages += 1
-        for item in resp.get("items", []):
-            upsert_video(con, item, "liked", order)
-            order += 1
-        con.commit()
-        total = resp.get("pageInfo", {}).get("totalResults")
-        print(f"  page {pages}: {order} videos so far (API says {total} total)")
+        resp = yt.playlistItems().list(part="contentDetails", playlistId="LL", maxResults=50,
+                                       pageToken=token).execute()
+        units += 1
+        ids += [it["contentDetails"]["videoId"] for it in resp.get("items", [])]
         token = resp.get("nextPageToken")
-        if not token:
+        if not token or not resp.get("items"):
             break
+    ids = list(dict.fromkeys(ids))
+    print(f"Liked videos playlist: {len(ids)} videos. Getting details...")
+    con.execute("UPDATE songs SET liked_order = NULL, origin = 'pair' WHERE origin = 'liked'")
+    found = 0
+    for i in range(0, len(ids), 50):
+        chunk = ids[i:i + 50]
+        resp = yt.videos().list(part="snippet,contentDetails", id=",".join(chunk)).execute()
+        units += 1
+        by_id = {it["id"]: it for it in resp.get("items", [])}
+        for order, vid in enumerate(chunk, start=i):
+            if vid in by_id:
+                upsert_video(con, by_id[vid], "liked", order)
+                con.execute("UPDATE songs SET origin='liked' WHERE video_id=?", (vid,))
+                found += 1
+        con.commit()
+        if (i // 50) % 10 == 9:
+            print(f"  {min(i + 50, len(ids))}/{len(ids)}")
+    # Songs no longer liked and not in a pair drop out.
+    con.execute("""DELETE FROM songs WHERE origin='pair' AND video_id NOT IN
+                   (SELECT first_video_id FROM pairs UNION SELECT second_video_id FROM pairs)""")
+    con.commit()
     music = con.execute("SELECT COUNT(*) FROM songs WHERE origin='liked' AND category_id=?",
                         (MUSIC_CATEGORY,)).fetchone()[0]
-    print(f"Fetched {order} liked videos in {pages} pages ({pages} quota units). {music} are in the Music category.")
+    print(f"Fetched {found} liked videos ({len(ids) - found} deleted or private). {music} are in the Music "
+          f"category. Quota used: {units} units.")
 
 
 def cmd_pairs(args):
@@ -245,7 +266,12 @@ def clean_channel(c):
     return c.strip()
 
 
+UPLOADS = "Music Library Uploads"     # private songs Gregory uploaded; the API gives no artist
+
+
 def split_artist_title(yt_title, channel, is_topic):
+    if channel == UPLOADS:
+        return "", clean_title(yt_title)
     if is_topic:
         return clean_channel(channel), clean_title(yt_title)
     parts = DASH_RE.split(yt_title, maxsplit=1)
@@ -320,20 +346,31 @@ def get_json(con, url, cache=True):
 def deezer_find(con, artist, title, duration):
     """Return (track, match) for the best Deezer result, or (None, 'none')."""
     from urllib.parse import quote
-    queries = [f'artist:"{artist}" track:"{FEAT_RE.sub("", title)}"', f"{artist} {FEAT_RE.sub('', title)}"]
+    bare = FEAT_RE.sub("", title)
+    if artist:
+        queries = [f'artist:"{artist}" track:"{bare}"', f"{artist} {bare}"]
+    else:
+        # Upload with no artist: the audio file is the album track, so require a near exact length.
+        queries = [f'track:"{bare}"', bare]
     best = None
     for q in queries:
-        res = get_json(con, f"{DEEZER}/search?q={quote(q)}&limit=25").get("data", [])
+        res = get_json(con, f"{DEEZER}/search?q={quote(q)}&limit=50").get("data", [])
         for t in res:
-            if not same_artist(artist, t["artist"]["name"]) or not same_title(title, t["title"]):
+            if not same_title(title, t["title"]):
+                continue
+            if artist and not same_artist(artist, t["artist"]["name"]):
                 continue
             diff = abs(t["duration"] - duration) if duration else 999
-            if best is None or diff < best[1]:
+            if not artist and diff > 2:
+                continue
+            if best is None or diff < best[1]:     # ties keep Deezer's rank order
                 best = (t, diff)
         if best and best[1] <= 3:
             break
     if not best:
         return None, "none"
+    if not artist:
+        return best[0], "medium"
     diff = best[1]
     return best[0], "high" if diff <= 3 else "medium" if diff <= 15 else "low"
 
@@ -359,7 +396,8 @@ def recco_by_search(con, artist, title, duration):
     for t in body.get("content", []) if isinstance(body, dict) else []:
         names = " ".join(a.get("name", "") for a in t.get("artists", []))
         dur = (t.get("durationMs") or 0) / 1000
-        if same_artist(artist, names) and same_title(title, t.get("trackTitle", "")) and \
+        artist_ok = same_artist(artist, names) if artist else bool(duration) and abs(dur - duration) <= 2
+        if artist_ok and same_title(title, t.get("trackTitle", "")) and \
                 (not duration or abs(dur - duration) <= 5):
             feats = get_json(con, f"{RECCO}/track/{t['id']}/audio-features")
             if isinstance(feats, dict) and feats.get("tempo"):
@@ -425,6 +463,8 @@ def cmd_tempo(args):
             isrc = (detail.get("isrc") or track.get("isrc") or "").upper() or None
             con.execute("UPDATE songs SET deezer_id=?, deezer_duration_s=?, isrc=?, match=? WHERE video_id=?",
                         (track["id"], track["duration"], isrc, match, s["video_id"]))
+            if not s["artist"]:
+                con.execute("UPDATE songs SET artist=? WHERE video_id=?", (track["artist"]["name"], s["video_id"]))
             if detail.get("bpm"):
                 set_tempo(con, s["video_id"], "deezer", round(float(detail["bpm"]), 1), match)
         else:
@@ -465,8 +505,8 @@ def cmd_tempo(args):
 def cmd_swap(args):
     yt, con = youtube(), db()
     todo = con.execute(
-        """SELECT * FROM songs WHERE category_id=? AND is_topic=0 AND swap_status IS NULL
-           ORDER BY liked_order""", (MUSIC_CATEGORY,)).fetchall()
+        """SELECT * FROM songs WHERE category_id=? AND is_topic=0 AND swap_status IS NULL AND artist <> ''
+           ORDER BY (channel = ?) DESC, liked_order""", (MUSIC_CATEGORY, UPLOADS)).fetchall()
     print(f"{len(todo)} music video uploads not yet swapped. Using up to {args.max} searches "
           f"({args.max * 100} quota units).")
     used = swapped = 0
@@ -543,9 +583,13 @@ def cmd_report(args):
         bpm, src, conf = tempos[s["video_id"]]
         by_source[src] = by_source.get(src, 0) + 1
         by_conf[conf] = by_conf.get(conf, 0) + 1
-    mv = sum(1 for s in music if not s["is_topic"])
-    swapped = sum(1 for s in music if s["swap_status"] == "swapped")
-    none_found = sum(1 for s in music if s["swap_status"] == "none_found")
+    ups = [s for s in music if s["channel"] == UPLOADS]
+    up_swapped = sum(1 for s in ups if s["swap_status"] == "swapped")
+    up_no_artist = sum(1 for s in ups if not s["artist"])
+    mv_rows = [s for s in music if not s["is_topic"] and s["channel"] != UPLOADS]
+    mv = len(mv_rows)
+    swapped = sum(1 for s in mv_rows if s["swap_status"] == "swapped")
+    none_found = sum(1 for s in mv_rows if s["swap_status"] == "none_found")
     pairs = con.execute("SELECT COUNT(*) FROM pairs").fetchone()[0]
     print("Coverage report")
     print(f"  Liked videos:            {liked}")
@@ -559,6 +603,8 @@ def cmd_report(args):
     print(f"  Still need a tempo:      {len(music) - len(have)}  (see {NEEDS_CSV.name})")
     print(f"  Music video uploads:     {mv}  (swapped {swapped}, no album version {none_found}, "
           f"not checked {mv - swapped - none_found})")
+    print(f"  Your private uploads:    {len(ups)}  (swapped {up_swapped}, artist unknown {up_no_artist}; "
+          f"unswapped uploads are left out of library.json)")
     print(f"  Back to Back pairs:      {pairs}")
 
     pool = [s for s in have if tempos[s["video_id"]][1] != "manual"]
@@ -582,6 +628,8 @@ def cmd_export(args):
         t = tempos.get(s["video_id"])
         if not t:
             continue      # rule 8: no tempo, never plays
+        if s["channel"] == UPLOADS and s["swap_status"] != "swapped":
+            continue      # private upload: cannot play in an embedded player
         songs.append({
             "id": s["play_video_id"], "likedId": s["video_id"], "liked": s["origin"] == "liked",
             "artist": s["artist"], "title": s["title"], "duration": s["play_duration_s"],
