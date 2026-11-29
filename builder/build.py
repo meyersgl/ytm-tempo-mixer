@@ -99,8 +99,10 @@ def db():
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
     cols = {r[1] for r in con.execute("PRAGMA table_info(songs)")}
-    if "artist_manual" not in cols:      # artist typed by Gregory in uploads_check.csv
+    if "artist_manual" not in cols:      # artist typed or confirmed by Gregory in uploads_check.csv
         con.execute("ALTER TABLE songs ADD COLUMN artist_manual TEXT")
+    if "excluded" not in cols:           # 1 = Gregory removed it from a review file; never plays
+        con.execute("ALTER TABLE songs ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0")
     return con
 
 
@@ -297,7 +299,7 @@ def same_artist(a, b):
     a, b = norm(a), norm(b)
     if not a or not b:
         return False
-    if a in b or b in a:
+    if a in b or b in a or a.replace(" ", "") == b.replace(" ", ""):
         return True
     ta, tb = set(a.split()), set(b.split())
     return len(ta & tb) / max(1, min(len(ta), len(tb))) >= 0.5
@@ -473,7 +475,8 @@ def import_manual(con):
 def write_needs_csv(con):
     rows = con.execute(
         """SELECT s.video_id, s.artist, s.title FROM songs s
-           WHERE s.category_id = ? AND NOT EXISTS (SELECT 1 FROM tempos t WHERE t.video_id = s.video_id)
+           WHERE s.category_id = ? AND s.excluded = 0
+             AND NOT EXISTS (SELECT 1 FROM tempos t WHERE t.video_id = s.video_id)
            ORDER BY s.artist COLLATE NOCASE, s.title COLLATE NOCASE""", (MUSIC_CATEGORY,)).fetchall()
     with NEEDS_CSV.open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
@@ -488,11 +491,26 @@ def import_upload_artists(con):
     """Read artists Gregory typed in uploads_check.csv; a changed artist redoes that song's lookups."""
     if not UPLOADS_CSV.exists():
         return 0
-    n = 0
     with UPLOADS_CSV.open(encoding="utf-8-sig", newline="") as f:
-        for row in csv.DictReader(f):
+        rows = list(csv.DictReader(f))
+    # Rows Gregory deleted from the file are songs he does not want.
+    listed = {r["video_id"] for r in rows}
+    gone = [vid for vid in uploads_review_ids(con) if vid not in listed]
+    if len(gone) > 10:
+        print(f"  {len(gone)} rows missing from {UPLOADS_CSV.name}; that looks like an old file, so none were excluded.")
+    else:
+        for vid in gone:
+            con.execute("UPDATE songs SET excluded=1 WHERE video_id=?", (vid,))
+        if gone:
+            print(f"  Excluded {len(gone)} uploads you deleted from {UPLOADS_CSV.name}.")
+    n = 0
+    for row in rows:
             typed = (row.get("correct_artist") or "").strip()
+            guessed = (row.get("guessed_artist") or "").strip()
             if not typed:
+                if guessed:     # left blank: the guess is right, so lock it in
+                    con.execute("UPDATE songs SET artist_manual=? WHERE video_id=? AND artist=?",
+                                (guessed, row["video_id"], guessed))
                 continue
             cur = con.execute("SELECT artist, artist_manual FROM songs WHERE video_id=?", (row["video_id"],)).fetchone()
             if not cur or cur["artist_manual"] == typed:
@@ -507,13 +525,19 @@ def import_upload_artists(con):
     return n
 
 
+UPLOADS_REVIEW_SQL = """SELECT u.video_id, u.title, u.artist FROM songs u
+    WHERE u.channel = ? AND u.artist_manual IS NULL AND u.excluded = 0 AND (u.artist = '' OR lower(u.artist) NOT IN
+          (SELECT lower(artist) FROM songs WHERE channel <> ? AND artist <> ''))
+    ORDER BY u.artist = '' DESC, u.title COLLATE NOCASE"""
+
+
+def uploads_review_ids(con):
+    return [r[0] for r in con.execute(UPLOADS_REVIEW_SQL, (UPLOADS, UPLOADS))]
+
+
 def write_uploads_csv(con):
     """Uploads whose artist is unknown or not elsewhere in the library, for Gregory to check."""
-    rows = con.execute(
-        """SELECT u.video_id, u.title, u.artist FROM songs u
-           WHERE u.channel = ? AND u.artist_manual IS NULL AND (u.artist = '' OR lower(u.artist) NOT IN
-                 (SELECT lower(artist) FROM songs WHERE channel <> ? AND artist <> ''))
-           ORDER BY u.artist = '' DESC, u.title COLLATE NOCASE""", (UPLOADS, UPLOADS)).fetchall()
+    rows = con.execute(UPLOADS_REVIEW_SQL, (UPLOADS, UPLOADS)).fetchall()
     with UPLOADS_CSV.open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["video_id", "title", "guessed_artist", "correct_artist", "link"])
@@ -586,6 +610,7 @@ def cmd_swap(args):
     yt, con = youtube(), db()
     todo = con.execute(
         """SELECT * FROM songs WHERE category_id=? AND is_topic=0 AND swap_status IS NULL AND artist <> ''
+           AND excluded = 0
            ORDER BY (channel = ?) DESC, liked_order""", (MUSIC_CATEGORY, UPLOADS)).fetchall()
     print(f"{len(todo)} music video uploads not yet swapped. Using up to {args.max} searches "
           f"({args.max * 100} quota units).")
@@ -673,7 +698,8 @@ def chosen_tempos(con):
 def cmd_report(args):
     con = db()
     liked = con.execute("SELECT COUNT(*) FROM songs WHERE origin='liked'").fetchone()[0]
-    music = con.execute("SELECT * FROM songs WHERE category_id=?", (MUSIC_CATEGORY,)).fetchall()
+    excluded = con.execute("SELECT COUNT(*) FROM songs WHERE excluded=1").fetchone()[0]
+    music = con.execute("SELECT * FROM songs WHERE category_id=? AND excluded=0", (MUSIC_CATEGORY,)).fetchall()
     tempos = chosen_tempos(con)
     have = [s for s in music if s["video_id"] in tempos]
     by_source, by_conf = {}, {}
@@ -691,7 +717,7 @@ def cmd_report(args):
     pairs = con.execute("SELECT COUNT(*) FROM pairs").fetchone()[0]
     print("Coverage report")
     print(f"  Liked videos:            {liked}")
-    print(f"  Music category songs:    {len(music)}  (non music likes are ignored)")
+    print(f"  Music category songs:    {len(music)}  (non music likes are ignored; {excluded} excluded by you)")
     pct = 100 * len(have) / len(music) if music else 0
     print(f"  With a tempo:            {len(have)}  ({pct:.1f}%)")
     for k, v in sorted(by_source.items()):
@@ -722,7 +748,8 @@ def cmd_export(args):
     con = db()
     tempos = chosen_tempos(con)
     songs = []
-    for s in con.execute("SELECT * FROM songs WHERE category_id=? ORDER BY liked_order", (MUSIC_CATEGORY,)):
+    for s in con.execute("SELECT * FROM songs WHERE category_id=? AND excluded=0 ORDER BY liked_order",
+                         (MUSIC_CATEGORY,)):
         t = tempos.get(s["video_id"])
         if not t:
             continue      # rule 8: no tempo, never plays
