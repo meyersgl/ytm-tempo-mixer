@@ -106,5 +106,5 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
       (adding it failed as "ineligible" until Branding was complete)
 - [x] Phase 1 done (Nov 29, 2026): sign in test on `index.html` shows the channel name on PC (localhost:8000) and phone (live site)
 
-Next for Claude Code: start Phase 2 (builder). App is still in Testing mode, so Desktop refresh tokens expire after
-7 days; decide with Gregory whether to publish the app (Audience page, Publish app) before the builder relies on them.
+Next for Claude Code: start Phase 2 (builder). Gregory chose to keep the app in Testing mode (Nov 29, 2026), so
+Desktop refresh tokens expire after 7 days: the builder must handle an expired token by rerunning the browser sign in.
