@@ -90,6 +90,12 @@ CREATE TABLE IF NOT EXISTS pairs (
     first_video_id  TEXT NOT NULL,
     second_video_id TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS playable (
+    video_id   TEXT PRIMARY KEY,       -- a play_video_id
+    ok         INTEGER NOT NULL,       -- 1 = public, embeddable, not blocked in the US
+    reason     TEXT,
+    checked_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS http_cache (
     url        TEXT PRIMARY KEY,
     body       TEXT NOT NULL,
@@ -656,66 +662,140 @@ def cmd_tempo(args):
 
 def cmd_swap(args):
     yt, con = youtube(), db()
-    todo = con.execute(
-        """SELECT * FROM songs WHERE category_id=? AND is_topic=0 AND swap_status IS NULL AND artist <> ''
-           AND excluded = 0 AND """ + IS_SONG + """
-           ORDER BY (channel = ?) DESC, liked_order""", (MUSIC_CATEGORY, UPLOADS)).fetchall()
-    print(f"{len(todo)} music video uploads not yet swapped. Using up to {args.max} searches "
+    todo = swap_queue(con)
+    print(f"{len(todo)} songs need a playable album version. Using up to {args.max} searches "
           f"({args.max * 100} quota units).")
     used = swapped = 0
     for s in todo:
         if used >= args.max:
             break
-        # Album versions on "Artist - Topic" channels say "Provided to YouTube by" in the description.
-        query = f'{s["artist"]} "{FEAT_RE.sub("", s["title"]).strip()}" "Provided to YouTube"'
-        cache_key = "yt-search:" + query
-        row = con.execute("SELECT body FROM http_cache WHERE url=?", (cache_key,)).fetchone()
-        if row:
-            items = json.loads(row[0])
-        else:
-            resp = yt.search().list(part="snippet", q=query, type="video", videoCategoryId=MUSIC_CATEGORY,
-                                    maxResults=10).execute()
-            used += 1
-            items = resp.get("items", [])
-            con.execute("INSERT OR REPLACE INTO http_cache VALUES (?,?,?)", (cache_key, json.dumps(items), now()))
-        is_upload = s["channel"] == UPLOADS
-        cands = {}      # video_id -> max allowed length difference in seconds
-        for it in items:
-            ch, t = unescape(it["snippet"]["channelTitle"]), unescape(it["snippet"]["title"])
-            if not same_artist(s["artist"], clean_channel(ch)):
+        ok, searched = swap_one(yt, con, s)
+        swapped += ok
+        used += searched
+    print(f"Swapped {swapped}. Searches used: {used} ({used * 100} units). Still to do: {len(swap_queue(con))}.")
+    check_playable(yt, con)
+
+
+def song_key(r):
+    return norm(r["artist"]), norm(FEAT_RE.sub("", clean_title(r["title"])))
+
+
+def swap_queue(con):
+    """Music videos and private uploads, plus album tracks that cannot play embedded in the US,
+    leaving out songs already covered by another playable release of the same song."""
+    todo = con.execute(
+        """SELECT * FROM songs WHERE category_id=? AND swap_status IS NULL AND artist <> ''
+           AND excluded = 0 AND """ + IS_SONG + """
+           AND (is_topic = 0 OR play_video_id IN (SELECT video_id FROM playable WHERE ok = 0))
+           ORDER BY (channel = ?) DESC, is_topic, liked_order""", (MUSIC_CATEGORY, UPLOADS)).fetchall()
+    blocked = {r[0] for r in con.execute("SELECT video_id FROM playable WHERE ok = 0")}
+    covered = set()
+    for r in con.execute(f"SELECT artist, title, play_video_id, channel, swap_status, is_topic FROM songs "
+                         f"WHERE category_id=? AND excluded=0 AND {IS_SONG}", (MUSIC_CATEGORY,)):
+        playable_now = r["play_video_id"] not in blocked and (r["channel"] != UPLOADS or r["swap_status"] == "swapped")
+        if playable_now and (r["is_topic"] or r["swap_status"] == "swapped"):
+            covered.add(song_key(r))
+    return [s for s in todo if song_key(s) not in covered]
+
+
+def swap_one(yt, con, s):
+    """Find a playable album version for one song. Returns (swapped 0/1, searches used 0/1)."""
+    searched = 0
+    # Album versions on "Artist - Topic" channels say "Provided to YouTube by" in the description.
+    query = f'{s["artist"]} "{FEAT_RE.sub("", s["title"]).strip()}" "Provided to YouTube"'
+    cache_key = "yt-search:" + query
+    row = con.execute("SELECT body FROM http_cache WHERE url=?", (cache_key,)).fetchone()
+    if row:
+        items = json.loads(row[0])
+    else:
+        resp = yt.search().list(part="snippet", q=query, type="video", videoCategoryId=MUSIC_CATEGORY,
+                                maxResults=10).execute()
+        searched = 1
+        items = resp.get("items", [])
+        con.execute("INSERT OR REPLACE INTO http_cache VALUES (?,?,?)", (cache_key, json.dumps(items), now()))
+    is_upload = s["channel"] == UPLOADS
+    cands = {}      # video_id -> max allowed length difference in seconds
+    for it in items:
+        ch, t = unescape(it["snippet"]["channelTitle"]), unescape(it["snippet"]["title"])
+        if not same_artist(s["artist"], clean_channel(ch)):
+            continue
+        if ch.endswith(" - Topic") and exact_title(s["title"], t):
+            # Uploads cannot play at all, so a different edit of the same song beats leaving it out.
+            cands[it["id"]["videoId"]] = 25 if is_upload else 5
+        elif is_upload and not ch.endswith(" - Topic"):
+            parts = DASH_RE.split(t, maxsplit=1)
+            if len(parts) == 2 and same_artist(s["artist"], parts[0]) and exact_title(s["title"], parts[1]):
+                cands.setdefault(it["id"]["videoId"], 15.5)     # .5 marks "not a Topic version"
+    best = None
+    if cands:
+        vids = yt.videos().list(part="contentDetails,status", id=",".join(cands)).execute()
+        # An upload or album track is the album audio, so its own length is the target;
+        # a music video has an intro, so use Deezer's length.
+        target = s["duration_s"] if (is_upload or s["is_topic"]) else s["deezer_duration_s"]
+        for v in vids.get("items", []):
+            if embed_problem(v) or v["id"] == s["play_video_id"]:
                 continue
-            if ch.endswith(" - Topic") and exact_title(s["title"], t):
-                # Uploads cannot play at all, so a different edit of the same song beats leaving it out.
-                cands[it["id"]["videoId"]] = 25 if is_upload else 5
-            elif is_upload and not ch.endswith(" - Topic"):
-                parts = DASH_RE.split(t, maxsplit=1)
-                if len(parts) == 2 and same_artist(s["artist"], parts[0]) and exact_title(s["title"], parts[1]):
-                    cands.setdefault(it["id"]["videoId"], 15.5)     # .5 marks "not a Topic version"
-        best = None
-        if cands:
-            vids = yt.videos().list(part="contentDetails,status", id=",".join(cands)).execute()
-            # An upload is the album audio file, so its own length is the target; a music video has an intro.
-            target = s["duration_s"] if is_upload else s["deezer_duration_s"]
-            for v in vids.get("items", []):
-                if v["status"].get("privacyStatus") != "public" or not v["status"].get("embeddable", True):
-                    continue
-                d = iso_seconds(v["contentDetails"]["duration"])
-                diff = abs(d - target) if target and d else 0
-                if target and diff > cands[v["id"]]:
-                    continue
-                rank = (cands[v["id"]] == 15.5, diff)    # Topic versions first, then closest length
-                if best is None or rank < best[1]:
-                    best = (v["id"], rank, d)
-        if best:
-            con.execute("UPDATE songs SET play_video_id=?, play_duration_s=?, swap_status='swapped' WHERE video_id=?",
-                        (best[0], best[2], s["video_id"]))
-            swapped += 1
-        else:
-            con.execute("UPDATE songs SET swap_status='none_found' WHERE video_id=?", (s["video_id"],))
+            d = iso_seconds(v["contentDetails"]["duration"])
+            diff = abs(d - target) if target and d else 0
+            if target and diff > cands[v["id"]]:
+                continue
+            rank = (cands[v["id"]] == 15.5, diff)    # Topic versions first, then closest length
+            if best is None or rank < best[1]:
+                best = (v["id"], rank, d)
+    if best:
+        con.execute("UPDATE songs SET play_video_id=?, play_duration_s=?, swap_status='swapped' WHERE video_id=?",
+                    (best[0], best[2], s["video_id"]))
+        # The new version was just checked as playable.
+        con.execute("INSERT OR REPLACE INTO playable VALUES (?,1,NULL,?)", (best[0], now()))
+    else:
+        con.execute("UPDATE songs SET swap_status='none_found' WHERE video_id=?", (s["video_id"],))
+    con.commit()
+    return int(best is not None), searched
+
+
+def check_playable(yt, con, recheck=False):
+    """Mark songs the embedded player cannot play: private, not embeddable, or blocked in the US.
+    One videos.list call (1 unit) per 50 songs; only new or changed play IDs unless recheck."""
+    rows = con.execute(f"SELECT DISTINCT play_video_id FROM songs WHERE category_id=? AND excluded=0 AND {IS_SONG}",
+                       (MUSIC_CATEGORY,)).fetchall()
+    ids = [r[0] for r in rows]
+    if not recheck:
+        known = {r[0] for r in con.execute("SELECT video_id FROM playable")}
+        ids = [v for v in ids if v not in known]
+    bad = 0
+    for i in range(0, len(ids), 50):
+        chunk = ids[i:i + 50]
+        resp = yt.videos().list(part="status,contentDetails", id=",".join(chunk)).execute()
+        found = {it["id"]: it for it in resp.get("items", [])}
+        for vid in chunk:
+            reason = embed_problem(found.get(vid))
+            bad += reason is not None
+            con.execute("INSERT OR REPLACE INTO playable VALUES (?,?,?,?)", (vid, int(reason is None), reason, now()))
         con.commit()
-    left = con.execute("SELECT COUNT(*) FROM songs WHERE category_id=? AND is_topic=0 AND swap_status IS NULL",
-                       (MUSIC_CATEGORY,)).fetchone()[0]
-    print(f"Swapped {swapped}. Searches used: {used} ({used * 100} units). Still to do: {left}.")
+    # Blocked or removed album tracks join the swap queue so a playable version can be found.
+    # Not private uploads: those are already queued. A finished "none_found" is not retried.
+    con.execute("""UPDATE songs SET swap_status = NULL WHERE swap_status = 'swapped' AND play_video_id IN
+                   (SELECT video_id FROM playable WHERE ok = 0)""")
+    con.commit()
+    print(f"Playable check: {len(ids)} videos checked ({(len(ids) + 49) // 50} units), {bad} cannot play embedded.")
+
+
+def embed_problem(item):
+    """None if the embedded player can play this video in the US, else the reason."""
+    if not item:
+        return "deleted"
+    st, rr = item["status"], item.get("contentDetails", {}).get("regionRestriction", {})
+    if st.get("privacyStatus") not in ("public", "unlisted"):
+        return st.get("privacyStatus")
+    if not st.get("embeddable", True):
+        return "embedding not allowed"
+    if "US" in rr.get("blocked", []) or ("allowed" in rr and "US" not in rr["allowed"]):
+        return "blocked in the US"
+    return None
+
+
+def cmd_playable(args):
+    check_playable(youtube(), db(), recheck=args.recheck)
 
 
 # ---------------------------------------------------------------- choose, report, export
@@ -799,7 +879,8 @@ def cmd_report(args):
 def cmd_export(args):
     con = db()
     tempos = chosen_tempos(con)
-    songs, seen_ids, seen_names, dupes = [], set(), set(), 0
+    songs, seen_ids, seen_names, dupes, unplayable = [], set(), set(), 0, 0
+    blocked = {r[0] for r in con.execute("SELECT video_id FROM playable WHERE ok = 0")}
     for s in con.execute(f"SELECT * FROM songs WHERE category_id=? AND excluded=0 AND {IS_SONG} "
                          "ORDER BY liked_order", (MUSIC_CATEGORY,)):
         t = tempos.get(s["video_id"])
@@ -807,6 +888,9 @@ def cmd_export(args):
             continue      # rule 8: no tempo, never plays
         if s["channel"] == UPLOADS and s["swap_status"] != "swapped":
             continue      # private upload: cannot play in an embedded player
+        if s["play_video_id"] in blocked:
+            unplayable += 1
+            continue      # not embeddable, private, or blocked in the US
         # The same song liked more than once (different uploads, or an upload swapped to a liked album track).
         name = (norm(s["artist"]), norm(FEAT_RE.sub("", clean_title(s["title"]))))
         if s["play_video_id"] in seen_ids or name in seen_names:
@@ -831,7 +915,8 @@ def cmd_export(args):
              if r["first_video_id"] in play_id and r["second_video_id"] in play_id]
     LIBRARY_JSON.write_text(json.dumps({"version": 1, "generated": now(), "songs": songs, "pairs": pairs},
                                        ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"Wrote {len(songs)} songs and {len(pairs)} pairs to {LIBRARY_JSON} ({dupes} duplicates merged)")
+    print(f"Wrote {len(songs)} songs and {len(pairs)} pairs to {LIBRARY_JSON} ({dupes} duplicates merged, "
+          f"{unplayable} cannot play embedded)")
 
 
 def cmd_all(args):
@@ -856,6 +941,8 @@ def main():
     for name in ("tempo", "all"):
         sp = sub.choices[name] if name in sub.choices else sub.add_parser(name)
         sp.add_argument("--recheck", action="store_true", help="look up songs already checked")
+    sp = sub.add_parser("playable")
+    sp.add_argument("--recheck", action="store_true", help="check every song again, not just new ones")
     sp = sub.add_parser("swap")
     sp.add_argument("--max", type=int, default=90, help="max search.list calls (100 units each)")
     for name in ("report", "all"):
@@ -866,7 +953,7 @@ def main():
     global NO_LOGIN
     NO_LOGIN = args.no_login
     {"fetch": cmd_fetch, "pairs": cmd_pairs, "tempo": cmd_tempo, "swap": cmd_swap,
-     "report": cmd_report, "export": cmd_export, "all": cmd_all}[args.cmd](args)
+     "report": cmd_report, "export": cmd_export, "all": cmd_all, "playable": cmd_playable}[args.cmd](args)
 
 
 if __name__ == "__main__":

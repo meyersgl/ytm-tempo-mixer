@@ -4,110 +4,70 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>YTM Tempo Mixer</title>
-  <style>
-    body { font-family: system-ui, sans-serif; background: #111; color: #eee;
-           display: grid; place-items: center; min-height: 100vh; margin: 0; }
-    main { text-align: center; padding: 24px; max-width: 480px; }
-    h1 { margin: 0 0 8px; }
-    p { color: #aaa; }
-    button { font: inherit; padding: 10px 20px; margin: 6px; border-radius: 8px;
-             border: 1px solid #444; background: #222; color: #eee; cursor: pointer; }
-    button:hover { background: #333; }
-    button[hidden] { display: none; }
-    #status { min-height: 1.5em; }
-    #channel { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 16px 0; }
-    #channel img { width: 48px; height: 48px; border-radius: 50%; }
-    #channel strong { font-size: 1.2em; color: #fff; }
-    .error { color: #f77; }
-  </style>
+  <link rel="stylesheet" href="style.css">
   <script src="config.js"></script>
+  <script src="js/auth.js"></script>
 </head>
 <body>
   <main>
     <h1>YTM Tempo Mixer</h1>
-    <p>Setup in progress. Sign in test:</p>
-    <div id="channel" hidden></div>
-    <p id="status">Loading Google sign in...</p>
-    <button id="signin" hidden>Sign in with Google</button>
-    <button id="signout" hidden>Sign out</button>
-    <p><a href="privacy.html" style="color:#8ab4f8">Privacy Policy</a></p>
+    <p class="muted">Live DJ: keep this page open and the screen on while it plays.</p>
+    <p id="fastNote" class="error" hidden>Test mode: every song starts 45 seconds before its end.</p>
+
+    <section class="card">
+      <h2>Library</h2>
+      <div class="row">
+        <label class="filebtn">Load library.json<input type="file" id="libFile" accept=".json,application/json"></label>
+        <span id="libInfo" class="muted">No library loaded on this device yet.</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Now playing</h2>
+      <div id="nowSong">Nothing playing</div>
+      <div id="nowMeta"><span id="nowBpm"></span> <span id="nowTime"></span></div>
+      <p><span class="muted">Up next:</span> <span id="nextSong">Picked when the current song starts</span>
+        <button id="pickAnother" type="button">Pick another</button></p>
+      <div class="row">
+        <button id="start" class="primary" disabled>Start</button>
+        <button id="skip" disabled>Skip</button>
+        <button id="mixnow" disabled>Mix now</button>
+        <button id="pause" disabled>Pause both</button>
+        <label class="muted">Mix length <input type="range" id="lead" min="4" max="20" value="10"> <span id="leadValue">10 s</span></label>
+      </div>
+      <p id="status" class="muted">Loading players...</p>
+    </section>
+
+    <section class="decks">
+      <div class="deck">
+        <div class="label"><span>Deck A</span><span id="tagA" class="tag">IDLE</span></div>
+        <div class="frame"><div id="deckA"></div></div>
+      </div>
+      <div class="deck">
+        <div class="label"><span>Deck B</span><span id="tagB" class="tag">IDLE</span></div>
+        <div class="frame"><div id="deckB"></div></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="row" style="justify-content: space-between">
+        <h2>Played this session</h2>
+        <button id="downloadLog" type="button">Download play log</button>
+      </div>
+      <ul id="history"></ul>
+    </section>
+
+    <section class="card">
+      <h2>Google account</h2>
+      <p id="authStatus" class="muted">Loading Google sign in...</p>
+      <button id="signin" hidden>Sign in with Google</button>
+      <button id="signout" hidden>Sign out</button>
+    </section>
+
+    <p class="footer">Uses YouTube API Services. <a href="privacy.html">Privacy Policy</a></p>
   </main>
 
-  <script>
-    const cfg = window.YTM_CONFIG;
-    const statusEl = document.getElementById("status");
-    const channelEl = document.getElementById("channel");
-    const signinBtn = document.getElementById("signin");
-    const signoutBtn = document.getElementById("signout");
-    let tokenClient = null;
-    let accessToken = null;
-
-    function setStatus(text, isError) {
-      statusEl.textContent = text;
-      statusEl.className = isError ? "error" : "";
-    }
-
-    function gisLoaded() {
-      tokenClient = google.accounts.oauth2.initTokenClient({
-        client_id: cfg.googleClientId,
-        scope: cfg.scopes.join(" "),
-        callback: onToken,
-        error_callback: (err) => setStatus("Sign in stopped: " + (err.type || err.message), true)
-      });
-      signinBtn.hidden = false;
-      setStatus("Not signed in.");
-    }
-
-    async function onToken(resp) {
-      if (resp.error) {
-        setStatus("Sign in failed: " + resp.error, true);
-        return;
-      }
-      accessToken = resp.access_token;
-      setStatus("Signed in. Loading your channel...");
-      try {
-        const r = await fetch(
-          "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true",
-          { headers: { Authorization: "Bearer " + accessToken } }
-        );
-        const data = await r.json();
-        if (!r.ok) throw new Error(data.error ? data.error.message : r.status);
-        if (!data.items || data.items.length === 0) {
-          setStatus("Signed in, but this Google account has no YouTube channel.", true);
-        } else {
-          const s = data.items[0].snippet;
-          channelEl.innerHTML = "";
-          if (s.thumbnails && s.thumbnails.default) {
-            const img = document.createElement("img");
-            img.src = s.thumbnails.default.url;
-            img.alt = "";
-            channelEl.appendChild(img);
-          }
-          const name = document.createElement("strong");
-          name.textContent = s.title;
-          channelEl.appendChild(name);
-          channelEl.hidden = false;
-          setStatus("Signed in as your YouTube channel.");
-        }
-        signinBtn.hidden = true;
-        signoutBtn.hidden = false;
-      } catch (e) {
-        setStatus("Could not load channel: " + e.message, true);
-      }
-    }
-
-    signinBtn.addEventListener("click", () => tokenClient.requestAccessToken());
-
-    signoutBtn.addEventListener("click", () => {
-      if (accessToken) google.accounts.oauth2.revoke(accessToken, () => {});
-      accessToken = null;
-      channelEl.hidden = true;
-      channelEl.innerHTML = "";
-      signoutBtn.hidden = true;
-      signinBtn.hidden = false;
-      setStatus("Signed out.");
-    });
-  </script>
+  <script type="module" src="js/app.js"></script>
   <script src="https://accounts.google.com/gsi/client" async onload="gisLoaded()"></script>
 </body>
 </html>
