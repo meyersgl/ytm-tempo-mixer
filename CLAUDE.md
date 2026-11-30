@@ -133,7 +133,10 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
       Routine "YTM Tempo Mixer daily swap" (trig_01Q2vQDcrCwYgxUzP27m31ci) runs `--no-login swap` then
       `export` daily at 7:00 AM Chicago on the PC (bridge environment). Turn it off when a run reports
       "Swapped 0 ... Searches used: 0": https://claude.ai/code/routines
-- [ ] Phase 3 in progress (Nov 29, 2026): Live DJ built (`index.html`, `style.css`, `js/`). Picker already applies
+- [x] Phase 3 done (Nov 29, 2026): live site, 80 minutes, 20 songs, 19 blends, every song played to its
+      length minus the 10 s blend (no dead air, no skips, no errors), no ads. Noticed for Phase 4: tempo drifted
+      from 103 to about 88 (target tempo will fix), Soundgarden twice within 4 songs (artist gap of 10).
+      Live DJ built (`index.html`, `style.css`, `js/`). Picker already applies
       half/double time, no repeats, no artist twice in a row, early skip drops out. `?fast=1` test mode starts
       each song 45 s before its end. Test mode run on localhost: 16 songs, 15 transitions, no dead air,
       one embedding error recovered. Waiting on Gregory: one hour on the PC, live site.
