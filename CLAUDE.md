@@ -160,15 +160,15 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
 - [x] Phase 4 done (Nov 30, 2026): feel session on the live site, 79 songs over 312 minutes, every pick within 4%
       tempo and the strict 0.15 feel limit, every rule followed, no dead air; one song not embeddable was
       replaced while preloading.
-- [ ] Phase 5 built (Nov 30, 2026): Export card on the page (`js/export.js`). Plans a set of 1 to 3 hours with
+- [x] Phase 5 done (Nov 30, 2026): Export card on the page (`js/export.js`). Plans a set of 1 to 3 hours with
       `pickNext` (target tempo from Mix settings; opens near the target; finishes a Back to Back pair), saves a
       private playlist "Tempo Set YYYY-MM-DD NNN BPM" with description starting "Made by YTM Tempo Mixer."
       (only playlists with that marker are ever deleted, after a full save, when the box is ticked).
       Retries 409 and 5xx; on quota or expired sign in it keeps its place and the button becomes Continue saving.
-      Cost: 50 + 50 per song (2 hours is about 1,600 units). Tested on localhost with a fake API only.
+      Cost: 50 + 50 per song (2 hours is about 1,600 units). Tested on localhost with a fake API first.
       Swap default lowered from 90 to 70 searches a day so about 3,000 units stay free for exports while the
-      routine runs (quota resets 2 AM Chicago). Waiting on Gregory: sign in, save a set, play it in
-      YouTube Music on the phone with the screen off. Waiting on Gregory: two hour set on the live site, then check with
-      `builder\.venv\Scripts\python.exe builder\check_log.py <play log csv>`.
+      routine runs (quota resets 2 AM Chicago). Gregory saved a set on the live site and it played in YouTube Music on the phone with the screen off.
+      Pause fix (Nov 30, 2026): playing a deck by hand after Pause both resumes the mixer; pauses are logged
+      ("Paused.", "Resumed after N s.") and check_log.py subtracts paused time.
       GitHub Pages caches files 10 minutes: bump every `?v=` in `index.html` and the imports in `js/app.js` on each web app change,
       and after pushing, wait for that commit's Pages run (`gh run list --commit <sha>`) before checking.
