@@ -31,12 +31,13 @@ def when(r):
 
 
 def main(path):
-    rows = list(csv.DictReader(open(path, encoding="utf-8")))
+    rows = list(csv.DictReader(open(path, encoding="utf-8-sig")))
     plays = [r for r in rows if r["artist"]]
     notes = [r["note"] for r in rows if not r["artist"]]
     lib = json.load(open(LIB, encoding="utf-8"))
     pairs = {a: b for a, b in lib["pairs"]}
     problems = []
+    feel_closest = []
 
     seen = set()
     for i, r in enumerate(plays):
@@ -60,6 +61,16 @@ def main(path):
         d = tempo_distance(float(r["bpm"]), aim)
         if r["window"] and d > float(r["window"]) + 0.001:
             problems.append(f"{label}: {d:.1%} from aim {aim}, outside its {float(r['window']):.0%} window")
+        try:
+            limit = float(r.get("feel") or "")
+        except ValueError:
+            limit = None      # "closest" or empty
+        if limit is not None and r.get("energy") and prev.get("energy") and r.get("acoustic") and prev.get("acoustic"):
+            f = max(abs(float(r["energy"]) - float(prev["energy"])), abs(float(r["acoustic"]) - float(prev["acoustic"])))
+            if f > limit + 0.001:
+                problems.append(f"{label}: feel {f:.2f} from the last song, over its {limit} limit")
+        if r.get("feel") == "closest":
+            feel_closest.append(label)
         if not r["window"]:
             problems.append(f"{label}: nothing fit 12%, closest tempo used ({d:.1%})")
 
@@ -79,6 +90,8 @@ def main(path):
     print(f"Skips: {sum(r['how'] == 'skip' for r in plays)}. Notes: {len(notes)}.")
     for n in notes:
         print("  note:", n)
+    for c in feel_closest:
+        print("  nothing felt close, closest feel used:", c)
     for p in problems + dead:
         print("  PROBLEM:", p)
     print("Every rule followed." if not problems and not dead else f"{len(problems) + len(dead)} problems.")

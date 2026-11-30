@@ -71,6 +71,9 @@ No server. Two parts:
 3. Half and double time count as a match (70 can follow 140).
 4. Optional target tempo: picks drift slowly toward it.
 5. No artist twice in a row, except a Back to Back pair.
+5b. Same feel (Gregory, Nov 29, 2026): energy and acousticness within 0.15 of the current song, then 0.25,
+   tried inside each tempo window before it widens; if nothing fits, the 5 closest in feel. Songs with no feel
+   data count as 0.2 away. Feel comes from ReccoBeats audio features (`features` table, cached, no quota).
 6. No repeat songs in a session; an artist not again within 10 songs.
 7. A song skipped in its first 30 seconds drops out for the session.
 8. Known tempo required: a song with no tempo never plays, Back to Back pairs included.
@@ -148,7 +151,9 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
       when nothing fits 12%), target tempo (each pick moves 3% toward it, then holds), Up next with 3 picks and
       Reshuffle, styles classic blend, fade under, quick cut (pairs and jumps over 8% always cut), settings saved
       in localStorage, phone layout (decks 355 x 200 at 390 px wide). Fixed: first song was skipped as stalled.
-      `?fast` exposes `window.mixer` for tests. Waiting on Gregory: two hour set on the live site, then check with
+      Feel match added (Interpol, Harry Belafonte and the Pixies kept landing together): 2,061 of 2,153
+      exported songs have feel; `build.py features` fills it, `tempo` updates it, `export` writes energy,
+      acoustic, dance, valence. `?fast` exposes `window.mixer` for tests. Waiting on Gregory: two hour set on the live site, then check with
       `builder\.venv\Scripts\python.exe builder\check_log.py <play log csv>`.
       GitHub Pages caches files 10 minutes: bump every `?v=` in `index.html` and the imports in `js/app.js` on each web app change,
       and after pushing, wait for that commit's Pages run (`gh run list --commit <sha>`) before checking.

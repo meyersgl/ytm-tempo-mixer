@@ -96,6 +96,13 @@ CREATE TABLE IF NOT EXISTS playable (
     reason     TEXT,
     checked_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS features (     -- ReccoBeats audio features, 0 to 1 (the feel of a song)
+    video_id     TEXT PRIMARY KEY,
+    energy       REAL,
+    acousticness REAL,
+    danceability REAL,
+    valence      REAL                  -- how happy it sounds
+);
 CREATE TABLE IF NOT EXISTS http_cache (
     url        TEXT PRIMARY KEY,
     body       TEXT NOT NULL,
@@ -439,6 +446,50 @@ def recco_by_isrc(con, isrcs):
 
 
 def recco_by_search(con, artist, title, duration):
+    feats = recco_search_features(con, artist, title, duration)
+    return round(feats["tempo"], 1) if feats else None
+
+
+FEEL = ("energy", "acousticness", "danceability", "valence")
+
+
+def update_features(con):
+    """Store the feel of each song from ReccoBeats (the same calls that gave the tempo, so mostly cached)."""
+    rows = con.execute("SELECT video_id, isrc, match, artist, title, play_duration_s FROM songs "
+                       "WHERE category_id=? AND video_id NOT IN (SELECT video_id FROM features)",
+                       (MUSIC_CATEGORY,)).fetchall()
+    # Same ids, order and batches as the tempo lookup, so these calls come from the cache.
+    isrcs = sorted({r[0] for r in con.execute(
+        "SELECT isrc FROM songs WHERE isrc IS NOT NULL AND category_id=?", (MUSIC_CATEGORY,))})
+    by_isrc = {}
+    for i in range(0, len(isrcs), 20):
+        body = get_json(con, f"{RECCO}/audio-features?ids={','.join(isrcs[i:i + 20])}")
+        for c in body.get("content", []) if isinstance(body, dict) else []:
+            if c.get("isrc"):
+                by_isrc.setdefault(c["isrc"].upper(), []).append(c)
+    added = 0
+    for r in rows:
+        found = by_isrc.get((r["isrc"] or "").upper())
+        if not found and r["match"] == "none":
+            one = recco_search_features(con, r["artist"], r["title"], r["play_duration_s"])
+            found = [one] if one else None
+        if not found:
+            continue
+        vals = [round(statistics.mean(c[k] for c in found if c.get(k) is not None), 3)
+                if any(c.get(k) is not None for c in found) else None for k in FEEL]
+        con.execute("INSERT OR REPLACE INTO features VALUES (?,?,?,?,?)", (r["video_id"], *vals))
+        added += 1
+    con.commit()
+    total = con.execute("SELECT COUNT(*) FROM features").fetchone()[0]
+    print(f"Feel (energy, acousticness, danceability, valence): {added} new, {total} songs in all.")
+
+
+def cmd_features(args):
+    update_features(db())
+
+
+def recco_search_features(con, artist, title, duration):
+    """ReccoBeats text search; returns the matched track's audio features (with tempo) or None."""
     from urllib.parse import quote
     text = FEAT_RE.sub("", title or "").strip()
     if not text:
@@ -452,7 +503,7 @@ def recco_by_search(con, artist, title, duration):
                 (not duration or abs(dur - duration) <= 5):
             feats = get_json(con, f"{RECCO}/track/{t['id']}/audio-features")
             if isinstance(feats, dict) and feats.get("tempo"):
-                return round(feats["tempo"], 1)
+                return feats
     return None
 
 
@@ -649,6 +700,7 @@ def cmd_tempo(args):
         if bpm:
             set_tempo(con, s["video_id"], "reccobeats", bpm, "low")
     con.commit()
+    update_features(con)
 
     missing = write_needs_csv(con)
     review = write_uploads_csv(con)
@@ -879,6 +931,7 @@ def cmd_report(args):
 def cmd_export(args):
     con = db()
     tempos = chosen_tempos(con)
+    feel = {r["video_id"]: r for r in con.execute("SELECT * FROM features")}
     songs, seen_ids, seen_names, dupes, unplayable = [], set(), set(), 0, 0
     blocked = {r[0] for r in con.execute("SELECT video_id FROM playable WHERE ok = 0")}
     for s in con.execute(f"SELECT * FROM songs WHERE category_id=? AND excluded=0 AND {IS_SONG} "
@@ -898,11 +951,16 @@ def cmd_export(args):
             continue
         seen_ids.add(s["play_video_id"])
         seen_names.add(name)
-        songs.append({
+        song = {
             "id": s["play_video_id"], "likedId": s["video_id"], "liked": s["origin"] == "liked",
             "artist": s["artist"], "title": s["title"], "duration": s["play_duration_s"],
             "bpm": t[0], "bpmSource": t[1], "confidence": t[2],
-        })
+        }
+        f = feel.get(s["video_id"])
+        if f and f["energy"] is not None and f["acousticness"] is not None:
+            song.update(energy=f["energy"], acoustic=f["acousticness"],
+                        dance=f["danceability"], valence=f["valence"])
+        songs.append(song)
     # Pairs may point at a duplicate that was merged away, so map every video to its kept song.
     kept = {(norm(s["artist"]), norm(FEAT_RE.sub("", clean_title(s["title"])))): s["id"] for s in songs}
     play_id = {}
@@ -915,8 +973,9 @@ def cmd_export(args):
              if r["first_video_id"] in play_id and r["second_video_id"] in play_id]
     LIBRARY_JSON.write_text(json.dumps({"version": 1, "generated": now(), "songs": songs, "pairs": pairs},
                                        ensure_ascii=False, indent=1), encoding="utf-8")
+    with_feel = sum(1 for s in songs if "energy" in s)
     print(f"Wrote {len(songs)} songs and {len(pairs)} pairs to {LIBRARY_JSON} ({dupes} duplicates merged, "
-          f"{unplayable} cannot play embedded)")
+          f"{unplayable} cannot play embedded, {with_feel} with feel)")
 
 
 def cmd_all(args):
@@ -949,10 +1008,11 @@ def main():
         sp = sub.choices[name] if name in sub.choices else sub.add_parser(name)
         sp.add_argument("--seed", type=int, default=None)
     sub.add_parser("export")
+    sub.add_parser("features")
     args = p.parse_args()
     global NO_LOGIN
     NO_LOGIN = args.no_login
-    {"fetch": cmd_fetch, "pairs": cmd_pairs, "tempo": cmd_tempo, "swap": cmd_swap,
+    {"fetch": cmd_fetch, "pairs": cmd_pairs, "tempo": cmd_tempo, "swap": cmd_swap, "features": cmd_features,
      "report": cmd_report, "export": cmd_export, "all": cmd_all, "playable": cmd_playable}[args.cmd](args)
 
 

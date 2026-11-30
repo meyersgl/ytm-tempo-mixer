@@ -1,8 +1,8 @@
 // Live DJ: two decks, tempo matched picks, Back to Back pairs, artist gap, target tempo,
 // three mix styles, Up next with reshuffle, Skip, Mix now, Pause both.
-import { loadFromFile, loadSaved } from "./library.js?v=6";
-import { pickNext, pairMap, normArtist, tempoDistance, UP_NEXT } from "./picker.js?v=6";
-import { Deck, STATE, loadYouTubeApi } from "./decks.js?v=6";
+import { loadFromFile, loadSaved } from "./library.js?v=7";
+import { pickNext, pairMap, normArtist, tempoDistance, UP_NEXT, FEEL_LIMITS } from "./picker.js?v=7";
+import { Deck, STATE, loadYouTubeApi } from "./decks.js?v=7";
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -48,7 +48,9 @@ function songLabel(s) { return s ? `${s.artist} · ${s.title}` : ""; }
 function pickLabel(p) {
   if (p.pair) return "Back to Back";
   if (p.aim == null) return "first pick";
-  return p.window == null ? "closest tempo" : `within ${Math.round(p.window * 100)}%`;
+  const tempo = p.window == null ? "closest tempo" : `within ${Math.round(p.window * 100)}%`;
+  const feel = p.feel === FEEL_LIMITS[0] ? "same feel" : p.feel === "closest" ? "closest feel" : p.feel ? "similar feel" : "";
+  return feel ? `${tempo}, ${feel}` : tempo;
 }
 
 function setStatus(text, isError = false) {
@@ -333,11 +335,12 @@ function addLog(entry) {
 }
 
 function downloadLog() {
-  const head = "time,id,artist,title,bpm,duration,window,aim,pair,gap,target,how,style,note\n";
+  const head = "time,id,artist,title,bpm,duration,energy,acoustic,window,feel,aim,pair,gap,target,how,style,note\n";
   const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const rows = app.log.map(r => {
     const s = r.song || {}, p = r.pick || {};
-    return [r.at, s.id, s.artist, s.title, s.bpm, s.duration, p.window, p.aim && p.aim.toFixed(1),
+    return [r.at, s.id, s.artist, s.title, s.bpm, s.duration, s.energy, s.acoustic, p.window, p.feel,
+      p.aim && p.aim.toFixed(1),
       p.pair ? "yes" : "", p.gap, r.target, r.how, r.style, r.note].map(q).join(",");
   }).join("\n");
   const url = URL.createObjectURL(new Blob([head + rows], { type: "text/csv" }));
