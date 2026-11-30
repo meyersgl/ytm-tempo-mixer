@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>YTM Tempo Mixer</title>
   <!-- Bump ?v= on every change so browsers do not keep an old cached copy (Pages caches 10 minutes). -->
-  <link rel="stylesheet" href="style.css?v=7">
-  <script src="config.js?v=7"></script>
-  <script src="js/auth.js?v=7"></script>
+  <link rel="stylesheet" href="style.css?v=8">
+  <script src="config.js?v=8"></script>
+  <script src="js/auth.js?v=8"></script>
 </head>
 <body>
   <main>
@@ -68,6 +68,31 @@
         the music; set one and each song moves the tempo a little toward it, then holds it there.</p>
     </section>
 
+    <section class="card">
+      <h2>Export a set to YouTube Music</h2>
+      <p class="muted small">Plans a whole set with the same rules (and the target tempo above), then saves it as a
+        private playlist. Play it in the YouTube Music app, where the screen can be off. Needs Google sign in.</p>
+      <div class="settings">
+        <label>Length
+          <select id="setLength">
+            <option value="60">1 hour</option>
+            <option value="90">1.5 hours</option>
+            <option value="120" selected>2 hours</option>
+            <option value="180">3 hours</option>
+          </select>
+        </label>
+        <label><input type="checkbox" id="deleteOld" checked> Delete my older Tempo Sets after saving</label>
+      </div>
+      <div class="row controls">
+        <button id="planSet" type="button">Plan set</button>
+        <button id="saveSet" type="button" class="primary" disabled>Save as playlist</button>
+      </div>
+      <p id="exportStatus" class="muted"></p>
+      <p><a id="setLink" target="_blank" rel="noopener" hidden>Open in YouTube Music</a></p>
+      <p id="setSummary" class="muted small"></p>
+      <ol id="setList"></ol>
+    </section>
+
     <section class="decks">
       <div class="deck">
         <div class="label"><span>Deck A</span><span id="tagA" class="tag">IDLE</span></div>
@@ -90,7 +115,7 @@
     <p class="footer">Uses YouTube API Services. <a href="privacy.html">Privacy Policy</a></p>
   </main>
 
-  <script type="module" src="js/app.js?v=7"></script>
+  <script type="module" src="js/app.js?v=8"></script>
   <script src="https://accounts.google.com/gsi/client" async onload="gisLoaded()"></script>
 </body>
 </html>

@@ -1003,7 +1003,7 @@ def main():
     sp = sub.add_parser("playable")
     sp.add_argument("--recheck", action="store_true", help="check every song again, not just new ones")
     sp = sub.add_parser("swap")
-    sp.add_argument("--max", type=int, default=90, help="max search.list calls (100 units each)")
+    sp.add_argument("--max", type=int, default=70, help="max search.list calls (100 units each); leaves about 3,000 units a day for playlist exports")
     for name in ("report", "all"):
         sp = sub.choices[name] if name in sub.choices else sub.add_parser(name)
         sp.add_argument("--seed", type=int, default=None)

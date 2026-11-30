@@ -1,8 +1,9 @@
 // Live DJ: two decks, tempo matched picks, Back to Back pairs, artist gap, target tempo,
 // three mix styles, Up next with reshuffle, Skip, Mix now, Pause both.
-import { loadFromFile, loadSaved } from "./library.js?v=7";
-import { pickNext, pairMap, normArtist, tempoDistance, UP_NEXT, FEEL_LIMITS } from "./picker.js?v=7";
-import { Deck, STATE, loadYouTubeApi } from "./decks.js?v=7";
+import { loadFromFile, loadSaved } from "./library.js?v=8";
+import { pickNext, pairMap, normArtist, tempoDistance, UP_NEXT, FEEL_LIMITS } from "./picker.js?v=8";
+import { initExport } from "./export.js?v=8";
+import { Deck, STATE, loadYouTubeApi } from "./decks.js?v=8";
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -420,6 +421,7 @@ $("downloadLog").addEventListener("click", downloadLog);
 
 (async function init() {
   if (FAST) { $("fastNote").hidden = false; window.mixer = { app, pickNext }; }   // test hooks
+  initExport(() => app.lib, targetTempo);
   loadSettings();
   const saved = await loadSaved();
   if (saved) await useLibrary(saved);
