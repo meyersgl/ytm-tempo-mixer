@@ -160,7 +160,8 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
       acoustic, dance, valence. `?fast` exposes `window.mixer` for tests.
       Two hour test (Nov 29, 2026, live site, before the feel match): 37 songs over 137 minutes, target 120 held
       113.9 to 124.5, check_log.py found every rule followed, no dead air, no skips or errors. No pair came up
-      (4 pairs in 2,153 songs); pairs were checked on localhost.
+      (4 pairs in 2,153 songs); pairs were checked on localhost. Gregory heard a Back to Back pair on the live
+      site (Nov 30, 2026: Journey, Lovin' Touchin' Squeezin' into City of the Angels) with a perfect transition.
 - [x] Phase 4 done (Nov 30, 2026): feel session on the live site, 79 songs over 312 minutes, every pick within 4%
       tempo and the strict 0.15 feel limit, every rule followed, no dead air; one song not embeddable was
       replaced while preloading.
