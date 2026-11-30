@@ -153,7 +153,10 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
       in localStorage, phone layout (decks 355 x 200 at 390 px wide). Fixed: first song was skipped as stalled.
       Feel match added (Interpol, Harry Belafonte and the Pixies kept landing together): 2,061 of 2,153
       exported songs have feel; `build.py features` fills it, `tempo` updates it, `export` writes energy,
-      acoustic, dance, valence. `?fast` exposes `window.mixer` for tests. Waiting on Gregory: two hour set on the live site, then check with
+      acoustic, dance, valence. `?fast` exposes `window.mixer` for tests.
+      Two hour test (Nov 29, 2026, live site, before the feel match): 37 songs over 137 minutes, target 120 held
+      113.9 to 124.5, check_log.py found every rule followed, no dead air, no skips or errors. No pair came up
+      (4 pairs in 2,153 songs); pairs were checked on localhost. Left: one session with the feel match. Waiting on Gregory: two hour set on the live site, then check with
       `builder\.venv\Scripts\python.exe builder\check_log.py <play log csv>`.
       GitHub Pages caches files 10 minutes: bump every `?v=` in `index.html` and the imports in `js/app.js` on each web app change,
       and after pushing, wait for that commit's Pages run (`gh run list --commit <sha>`) before checking.
