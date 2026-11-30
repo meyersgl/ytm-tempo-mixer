@@ -2,7 +2,7 @@
 // that plays in the YouTube Music app (background play with Premium).
 // Uses only the documented YouTube Data API v3. Quota: playlists.insert 50, playlistItems.insert 50 per song,
 // playlists.list 1, playlists.delete 50.
-import { pickNext, pairMap, normArtist, tempoDistance } from "./picker.js?v=10";
+import { pickNext, pairMap, normArtist, tempoDistance, bpmLabel } from "./picker.js?v=11";
 
 const API = "https://www.googleapis.com/youtube/v3/";
 const MARKER = "Made by YTM Tempo Mixer.";      // only playlists with this description are ever deleted
@@ -79,7 +79,7 @@ function render(target) {
     name.textContent = `${p.song.artist} · ${p.song.title}`;
     const meta = document.createElement("span");
     meta.className = "muted";
-    meta.textContent = ` ${p.song.bpm} BPM${p.pair ? ", Back to Back" : ""}`;
+    meta.textContent = ` ${bpmLabel(p.song)} BPM${p.pair ? ", Back to Back" : ""}`;
     li.append(name, meta);
     if (p.pair) li.className = "pair";
     ol.append(li);

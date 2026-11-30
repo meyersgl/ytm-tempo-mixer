@@ -1,9 +1,9 @@
 // Live DJ: two decks, tempo matched picks, Back to Back pairs, artist gap, target tempo,
 // three mix styles, Up next with reshuffle, Skip, Mix now, Pause both.
-import { loadFromFile, loadSaved } from "./library.js?v=10";
-import { pickNext, pairMap, normArtist, tempoDistance, UP_NEXT, FEEL_LIMITS } from "./picker.js?v=10";
-import { initExport } from "./export.js?v=10";
-import { Deck, STATE, loadYouTubeApi } from "./decks.js?v=10";
+import { loadFromFile, loadSaved } from "./library.js?v=11";
+import { pickNext, pairMap, normArtist, tempoDistance, endBpm, bpmLabel, UP_NEXT, FEEL_LIMITS } from "./picker.js?v=11";
+import { initExport } from "./export.js?v=11";
+import { Deck, STATE, loadYouTubeApi } from "./decks.js?v=11";
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -126,7 +126,7 @@ function nextPick() {
 /** Pairs and big tempo jumps get a quick cut; otherwise the chosen style. */
 function styleFor(p) {
   if (p.pair) return "cut";
-  if (app.current && tempoDistance(p.song.bpm, app.current.bpm) > BIG_JUMP) return "cut";
+  if (app.current && tempoDistance(p.song.bpm, endBpm(app.current)) > BIG_JUMP) return "cut";
   return $("style").value;
 }
 
@@ -364,7 +364,7 @@ function addLog(entry) {
   app.log.push(row);
   const li = document.createElement("li");
   if (entry.song) {
-    li.textContent = `${new Date().toLocaleTimeString()}  ${songLabel(entry.song)}  ${entry.song.bpm} BPM` +
+    li.textContent = `${new Date().toLocaleTimeString()}  ${songLabel(entry.song)}  ${bpmLabel(entry.song)} BPM` +
       (entry.how !== "start" ? `  (${pickLabel(entry.pick)}, ${STYLE_NAMES[entry.style] || entry.style}, ${entry.how})` : "");
   } else {
     li.textContent = `${new Date().toLocaleTimeString()}  ${entry.note}`;
@@ -390,7 +390,7 @@ function downloadLog() {
 
 function renderNow() {
   $("nowSong").textContent = app.current ? songLabel(app.current) : "Nothing playing";
-  $("nowBpm").textContent = app.current ? `${app.current.bpm} BPM` : "";
+  $("nowBpm").textContent = app.current ? `${bpmLabel(app.current)} BPM` : "";
 }
 
 function renderQueue() {
@@ -409,7 +409,7 @@ function renderQueue() {
     name.textContent = songLabel(p.song);
     const meta = document.createElement("span");
     meta.className = "muted";
-    meta.textContent = ` ${p.song.bpm} BPM, ${pickLabel(p)}`;
+    meta.textContent = ` ${bpmLabel(p.song)} BPM, ${pickLabel(p)}`;
     li.append(name, meta);
     if (p.pair) li.className = "pair";
     ol.append(li);

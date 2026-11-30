@@ -29,7 +29,10 @@ export function validate(lib) {
   return {
     version: lib.version || 1,
     generated: lib.generated || "",
-    songs: songs.map(s => ({ ...s, bpm: Number(s.bpm), duration: Number(s.duration) || 0 })),
+    songs: songs.map(s => ({
+      ...s, bpm: Number(s.bpm), bpmEnd: Number(s.bpmEnd) > 0 ? Number(s.bpmEnd) : undefined,
+      duration: Number(s.duration) || 0,
+    })),
     pairs: Array.isArray(lib.pairs) ? lib.pairs : [],
   };
 }

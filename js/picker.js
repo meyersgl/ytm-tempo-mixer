@@ -42,6 +42,16 @@ export function nearOctave(bpm, ref) {
     Math.abs(Math.log(t / ref)) < Math.abs(Math.log(best / ref)) ? t : best);
 }
 
+/** Where a song finishes: a song that speeds up or slows down has bpmEnd, the rest end where they start. */
+export function endBpm(song) {
+  return song.bpmEnd > 0 ? song.bpmEnd : song.bpm;
+}
+
+/** Tempo text for the screen and logs: "72 to 102" or "120". */
+export function bpmLabel(song) {
+  return song.bpmEnd > 0 ? `${song.bpm} to ${song.bpmEnd}` : `${song.bpm}`;
+}
+
 /** The tempo the next pick aims at: the current tempo, moved one step toward the target if one is set. */
 export function aimTempo(currentBpm, target) {
   if (!target) return currentBpm;
@@ -76,14 +86,15 @@ export function pickNext(songs, current, ctx) {
   // Rule 1: a Back to Back partner plays next, whatever its tempo or artist.
   if (current && ctx.pairs) {
     const partner = ctx.byId.get(ctx.pairs.get(current.id));
-    if (partner && !out(partner.id)) return { song: partner, window: null, aim: current.bpm, pair: true, gap: 0 };
+    if (partner && !out(partner.id)) return { song: partner, window: null, aim: endBpm(current), pair: true, gap: 0 };
   }
+  // The next song starts where the current one ends.
 
   const pool = songs.filter(s => !out(s.id));
   if (pool.length === 0) return null;
   if (!current) return { song: randomOf(pool, rng), window: null, aim: null, pair: false, gap: 0 };
 
-  const aim = aimTempo(current.bpm, ctx.target);
+  const aim = aimTempo(endBpm(current), ctx.target);
   const recent = ctx.recent && ctx.recent.length ? ctx.recent : [normArtist(current.artist)];
   // Order of giving way: feel loosens within each tempo window, then the tempo window widens,
   // then feel is dropped, and the artist gap only shrinks when nothing fits at all.

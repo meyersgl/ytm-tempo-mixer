@@ -86,6 +86,10 @@ CREATE TABLE IF NOT EXISTS tempos (
     confidence TEXT,
     PRIMARY KEY (video_id, source)
 );
+CREATE TABLE IF NOT EXISTS tempo_ends (
+    video_id TEXT PRIMARY KEY,         -- songs that change tempo: the manual bpm is the start, this is the end
+    bpm_end  REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS pairs (
     position        INTEGER PRIMARY KEY,
     first_video_id  TEXT NOT NULL,
@@ -512,6 +516,14 @@ def set_tempo(con, vid, source, bpm, confidence):
     con.execute("INSERT OR REPLACE INTO tempos VALUES (?,?,?,?)", (vid, source, bpm, confidence))
 
 
+def set_tempo_end(con, vid, end):
+    """End tempo for a song that speeds up or slows down (manual only); None clears it."""
+    if end is None:
+        con.execute("DELETE FROM tempo_ends WHERE video_id=?", (vid,))
+    else:
+        con.execute("INSERT OR REPLACE INTO tempo_ends VALUES (?,?)", (vid, end))
+
+
 def tempo_agrees(a, b, tol=0.04):
     return any(abs(a * f - b) <= b * tol for f in (1, 2, 0.5))
 
@@ -529,11 +541,19 @@ def import_manual(con):
             bpm = row.get("bpm", "").strip()
             if not bpm:
                 continue
-            m = re.search(r"\d+(?:\.\d+)?", bpm)          # accepts "136", "136 BPM", "~118 BPM"
+            # Accepts "136", "136 BPM", "~118 BPM", and a start and end tempo: "72-102", "72 to 102",
+            # or a separate bpm_end column (Excel can turn a typed range into a date).
+            rng = re.fullmatch(r"~?\s*(\d+(?:\.\d+)?)\s*(?:BPM)?\s*(?:-|–|—|to)\s*(\d+(?:\.\d+)?)\s*(?:BPM)?",
+                               bpm, re.I)
+            m = re.search(r"\d+(?:\.\d+)?", bpm)
             if not m:
                 print(f"  skipped bad BPM {bpm!r} for {row.get('artist')} / {row.get('title')}")
                 continue
-            value = float(m.group())
+            value = float(rng.group(1) if rng else m.group())
+            end = float(rng.group(2)) if rng else None
+            m_end = re.search(r"\d+(?:\.\d+)?", row.get("bpm_end", ""))
+            if m_end:
+                end = float(m_end.group())
             vid = row.get("video_id", "").strip()
             if not VIDEO_ID_RE.fullmatch(vid):
                 # Excel turns IDs that start with "-" into formulas (#NAME?); match on artist and title instead.
@@ -545,6 +565,7 @@ def import_manual(con):
                 vid = hit[0]
             if 40 <= value <= 250:
                 set_tempo(con, vid, "manual", value, "manual")
+                set_tempo_end(con, vid, end if end and 40 <= end <= 250 and abs(end - value) >= 1 else None)
                 n += 1
     # A typed BPM applies to every like of the same song (other releases of it).
     names = {}
@@ -554,6 +575,10 @@ def import_manual(con):
                             WHERE t.source = 'manual'""").fetchall():
         for vid in names.get((norm(r["artist"]), norm(FEAT_RE.sub("", clean_title(r["title"])))), []):
             con.execute("INSERT OR IGNORE INTO tempos VALUES (?,?,?,?)", (vid, "manual", r["bpm"], "manual"))
+    for r in con.execute("""SELECT s.artist, s.title, e.bpm_end FROM tempo_ends e
+                            JOIN songs s ON s.video_id = e.video_id""").fetchall():
+        for vid in names.get((norm(r["artist"]), norm(FEAT_RE.sub("", clean_title(r["title"])))), []):
+            con.execute("INSERT OR IGNORE INTO tempo_ends VALUES (?,?)", (vid, r["bpm_end"]))
     con.commit()
     return n
 
@@ -967,6 +992,7 @@ def cmd_export(args):
     con = db()
     tempos = chosen_tempos(con)
     feel = {r["video_id"]: r for r in con.execute("SELECT * FROM features")}
+    ends = {r["video_id"]: r["bpm_end"] for r in con.execute("SELECT * FROM tempo_ends")}
     songs, seen_ids, seen_names, dupes, unplayable = [], set(), set(), 0, 0
     blocked = {r[0] for r in con.execute("SELECT video_id FROM playable WHERE ok = 0")}
     for s in con.execute(f"SELECT * FROM songs WHERE category_id=? AND excluded=0 AND {IS_SONG} "
@@ -995,6 +1021,8 @@ def cmd_export(args):
         if f and f["energy"] is not None and f["acousticness"] is not None:
             song.update(energy=f["energy"], acoustic=f["acousticness"],
                         dance=f["danceability"], valence=f["valence"])
+        if t[1] == "manual" and s["video_id"] in ends:
+            song["bpmEnd"] = ends[s["video_id"]]
         songs.append(song)
     # Pairs may point at a duplicate that was merged away, so map every video to its kept song.
     kept = {(norm(s["artist"]), norm(FEAT_RE.sub("", clean_title(s["title"])))): s["id"] for s in songs}

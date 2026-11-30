@@ -76,6 +76,10 @@ No server. Two parts:
    data count as 0.2 away. Feel comes from ReccoBeats audio features (`features` table, cached, no quota).
 6. No repeat songs in a session; an artist not again within 10 songs.
 7. A song skipped in its first 30 seconds drops out for the session.
+3b. Start and end tempo (Gregory, Nov 30, 2026): a song that speeds up or slows down can have `bpmEnd` in
+   `library.json` (manual only: type `72-102` in the bpm column of `needs_tempo.csv` or `tempo_review.csv`, or fill
+   a `bpm_end` column; stored in `tempo_ends`). The next pick aims at the current song's end tempo and a
+   candidate is matched on its start tempo. Quick cut when the jump from end to start is over 8%.
 8. Known tempo required: a song with no tempo never plays, Back to Back pairs included.
 
 Each pick is random among songs that pass every rule.
