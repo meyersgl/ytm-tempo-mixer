@@ -127,6 +127,13 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
       Spot checks: 20 of 20 right (Nov 29, 2026; seed 1; 2 double time, Heroin Girl 151.4 vs about 150).
       `needs_tempo.csv` complete (Nov 29, 2026); 5 songs excluded by Gregory.
       Phase 2 done criteria left: swaps (uploads and music videos), about 3 more daily runs.
+      Playable check (Nov 29, 2026): 406 album tracks are blocked in the US and 223 uploads are private;
+      they leave library.json and join the swap queue (322 songs, about 4 daily runs) unless another
+      release of the same song already plays.
       Routine "YTM Tempo Mixer daily swap" (trig_01Q2vQDcrCwYgxUzP27m31ci) runs `--no-login swap` then
       `export` daily at 7:00 AM Chicago on the PC (bridge environment). Turn it off when a run reports
       "Swapped 0 ... Searches used: 0": https://claude.ai/code/routines
+- [ ] Phase 3 in progress (Nov 29, 2026): Live DJ built (`index.html`, `style.css`, `js/`). Picker already applies
+      half/double time, no repeats, no artist twice in a row, early skip drops out. `?fast=1` test mode starts
+      each song 45 s before its end. Test mode run on localhost: 16 songs, 15 transitions, no dead air,
+      one embedding error recovered. Waiting on Gregory: one hour on the PC, live site, Premium shows no ads.
