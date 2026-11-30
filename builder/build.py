@@ -33,6 +33,7 @@ HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
 DB_PATH = DATA / "library.db"
 NEEDS_CSV = DATA / "needs_tempo.csv"
+REVIEW_CSV = DATA / "tempo_review.csv"      # Deezer and ReccoBeats disagree; Gregory types the right BPM
 SPOT_CSV = DATA / "spot_check.csv"
 UPLOADS_CSV = DATA / "uploads_check.csv"
 LIBRARY_JSON = DATA / "library.json"
@@ -516,11 +517,14 @@ def tempo_agrees(a, b, tol=0.04):
 
 
 def import_manual(con):
-    if not NEEDS_CSV.exists():
-        return 0
     n = 0
-    with NEEDS_CSV.open(encoding="utf-8-sig", newline="") as f:
-        for raw in csv.DictReader(f):
+    rows_in = []
+    for path in (NEEDS_CSV, REVIEW_CSV):
+        if path.exists():
+            with path.open(encoding="utf-8-sig", newline="") as f:
+                rows_in.extend(csv.DictReader(f))
+    if True:
+        for raw in rows_in:
             row = {(k or "").strip().lower(): (v or "") for k, v in raw.items()}   # "BPM" or "bpm"
             bpm = row.get("bpm", "").strip()
             if not bpm:
@@ -581,6 +585,34 @@ def write_needs_csv(con):
             w.writerow([r["video_id"], r["artist"], r["title"],
                         f"https://music.youtube.com/watch?v={r['video_id']}", ""])
     return len(seen) - done
+
+
+def write_review_csv(con):
+    """List songs where Deezer and ReccoBeats disagree (not even at half or double time) and no manual BPM
+    exists. Rebuilt from the database each run, so rows leave the file once a manual BPM is imported."""
+    t = {}
+    for r in con.execute("SELECT video_id, source, bpm FROM tempos"):
+        t.setdefault(r["video_id"], {})[r["source"]] = r["bpm"]
+    rows = []
+    for s in con.execute(f"SELECT video_id, artist, title FROM songs WHERE category_id=? AND excluded=0 AND {IS_SONG} "
+                         "ORDER BY artist COLLATE NOCASE, title COLLATE NOCASE", (MUSIC_CATEGORY,)):
+        x = t.get(s["video_id"], {})
+        if "manual" in x or not x.get("deezer") or not x.get("reccobeats"):
+            continue
+        if not tempo_agrees(x["deezer"], x["reccobeats"], 0.06):
+            rows.append((s, x))
+    try:
+        f = REVIEW_CSV.open("w", encoding="utf-8-sig", newline="")
+    except PermissionError:
+        print(f"  {REVIEW_CSV.name} is open in Excel, so it was not rewritten. Close it and rerun tempo.")
+        return -1
+    with f:
+        w = csv.writer(f)
+        w.writerow(["video_id", "artist", "title", "link", "deezer_bpm", "reccobeats_bpm", "bpm"])
+        for s, x in rows:
+            w.writerow([s["video_id"], s["artist"], s["title"], f"https://music.youtube.com/watch?v={s['video_id']}",
+                        x["deezer"], x["reccobeats"], ""])
+    return len(rows)
 
 
 def import_upload_artists(con):
@@ -704,6 +736,9 @@ def cmd_tempo(args):
 
     missing = write_needs_csv(con)
     review = write_uploads_csv(con)
+    disputed = write_review_csv(con)
+    if disputed > 0:
+        print(f"{disputed} songs have tempos that disagree: fill the bpm column in {REVIEW_CSV}. Then rerun tempo.")
     if missing >= 0:
         print(f"Done. {missing} songs still need a tempo: fill the bpm column in {NEEDS_CSV}.")
     if review > 0:
