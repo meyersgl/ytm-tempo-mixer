@@ -40,13 +40,15 @@ export class Deck {
   _onState(s) {
     this.state = s;
     this.stateSince = performance.now();
+    let buffering = false;     // true when this PLAYING only means the preload finished buffering
     if (s === STATE.PLAYING && this.preloading) {
       this.preloading = false;
       this.player.pauseVideo();
       this.player.seekTo(this.startAt, true);
       this.preloaded = true;
+      buffering = true;
     }
-    this.handlers.onState(this, s);
+    this.handlers.onState(this, s, buffering);
   }
 
   /** Load the next song muted so it buffers, then hold it paused. */

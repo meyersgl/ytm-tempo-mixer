@@ -1,9 +1,9 @@
 // Live DJ: two decks, tempo matched picks, Back to Back pairs, artist gap, target tempo,
 // three mix styles, Up next with reshuffle, Skip, Mix now, Pause both.
-import { loadFromFile, loadSaved } from "./library.js?v=8";
-import { pickNext, pairMap, normArtist, tempoDistance, UP_NEXT, FEEL_LIMITS } from "./picker.js?v=8";
-import { initExport } from "./export.js?v=8";
-import { Deck, STATE, loadYouTubeApi } from "./decks.js?v=8";
+import { loadFromFile, loadSaved } from "./library.js?v=9";
+import { pickNext, pairMap, normArtist, tempoDistance, UP_NEXT, FEEL_LIMITS } from "./picker.js?v=9";
+import { initExport } from "./export.js?v=9";
+import { Deck, STATE, loadYouTubeApi } from "./decks.js?v=9";
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -216,24 +216,29 @@ function mixNow() {
   startBlend(style === "cut" ? CUT_SECONDS : leadSeconds(), "mix now", style);
 }
 
-function togglePause() {
-  if (!app.running) return;
-  app.paused = !app.paused;
-  const live = app.blend ? [app.blend.from, app.blend.to] : [app.active];
-  if (app.paused) {
+function liveDecks() {
+  return app.blend ? [app.blend.from, app.blend.to] : [app.active];
+}
+
+function setPaused(paused) {
+  if (!app.running || app.paused === paused) return;
+  app.paused = paused;
+  if (paused) {
     app.pausedAt = now();
-    live.forEach(d => d.pause());
+    liveDecks().forEach(d => { if (d.state !== STATE.PAUSED) d.pause(); });
     $("pause").textContent = "Resume";
     setStatus("Paused.");
   } else {
     const gap = now() - app.pausedAt;
     if (app.blend) app.blend.start += gap;
     app.currentStart += gap;
-    live.forEach(d => d.resume());
+    liveDecks().forEach(d => { if (d.state !== STATE.PLAYING) d.resume(); });
     $("pause").textContent = "Pause both";
     setStatus("Playing.");
   }
 }
+
+function togglePause() { setPaused(!app.paused); }
 
 // ------------------------------------------------------------------ main loop
 
@@ -268,15 +273,38 @@ function tick() {
   }
 }
 
-function onState(deck, s) {
+function onState(deck, s, buffering = false) {
   renderDecks();
   if (!app.running) return;
-  if (app.blend && deck === app.blend.from && s === STATE.ENDED) { finishBlend(); return; }
-  if (deck === app.active && !app.blend) {
-    if (s === STATE.ENDED) startBlend(0.5, "ended", "classic");          // never leave silence
-    // Paused or resumed with the player's own controls.
-    if (s === STATE.PAUSED && !app.paused) { app.paused = true; app.pausedAt = now(); $("pause").textContent = "Resume"; }
-    if (s === STATE.PLAYING && app.paused) { app.paused = false; $("pause").textContent = "Pause both"; }
+  const live = liveDecks().includes(deck);
+  if (s === STATE.ENDED) {
+    if (app.blend && deck === app.blend.from) { finishBlend(); return; }
+    if (deck === app.active || (app.blend && deck === app.blend.to)) {
+      // Never leave silence, even if the song ran out while the mixer thought it was paused.
+      if (app.blend) finishBlend();
+      app.paused = false;
+      $("pause").textContent = "Pause both";
+      startBlend(0.5, "ended", "classic");
+    }
+    return;
+  }
+  if (live) {
+    // Paused or played with a player's own controls: the other deck follows.
+    if (s === STATE.PAUSED) setPaused(true);
+    if (s === STATE.PLAYING) setPaused(false);
+    return;
+  }
+  // The idle deck was started by hand (it holds the next song, muted): switch to it now.
+  if (s === STATE.PLAYING && !buffering && deck === app.idle && !app.blend) {
+    const n = nextPick();
+    if (n && deck.song && n.song.id === deck.song.id) {
+      deck.preloaded = true;               // play() then keeps the copy that is already playing
+      if (app.paused) { app.paused = false; $("pause").textContent = "Pause both"; setStatus("Playing."); }
+      app.active.pause();
+      startBlend(CUT_SECONDS, "by hand", "cut");
+    } else {
+      deck.pause();                        // not the next pick; leave it alone
+    }
   }
 }
 
