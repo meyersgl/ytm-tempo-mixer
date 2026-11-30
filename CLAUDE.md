@@ -141,3 +141,5 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
       (address bar eye icon, or chrome://settings/cookies). Premium in embeds needs a youtube.com sign in
       plus that setting; the phone will need the same.
       Google account box sits top right beside Library (Gregory's request).
+      GitHub Pages caches files 10 minutes: bump every `?v=` in `index.html` on each web app change,
+      and after pushing, wait for that commit's Pages run (`gh run list --commit <sha>`) before checking.
