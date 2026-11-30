@@ -1,9 +1,9 @@
 // Live DJ: two decks, tempo matched picks, Back to Back pairs, artist gap, target tempo,
 // three mix styles, Up next with reshuffle, Skip, Mix now, Pause both.
-import { loadFromFile, loadSaved } from "./library.js?v=9";
-import { pickNext, pairMap, normArtist, tempoDistance, UP_NEXT, FEEL_LIMITS } from "./picker.js?v=9";
-import { initExport } from "./export.js?v=9";
-import { Deck, STATE, loadYouTubeApi } from "./decks.js?v=9";
+import { loadFromFile, loadSaved } from "./library.js?v=10";
+import { pickNext, pairMap, normArtist, tempoDistance, UP_NEXT, FEEL_LIMITS } from "./picker.js?v=10";
+import { initExport } from "./export.js?v=10";
+import { Deck, STATE, loadYouTubeApi } from "./decks.js?v=10";
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -228,14 +228,25 @@ function setPaused(paused) {
     liveDecks().forEach(d => { if (d.state !== STATE.PAUSED) d.pause(); });
     $("pause").textContent = "Resume";
     setStatus("Paused.");
+    addLog({ note: "Paused." });
   } else {
     const gap = now() - app.pausedAt;
+    addLog({ note: `Resumed after ${Math.round(gap / 1000)} s.` });
     if (app.blend) app.blend.start += gap;
     app.currentStart += gap;
     liveDecks().forEach(d => { if (d.state !== STATE.PLAYING) d.resume(); });
     $("pause").textContent = "Pause both";
     setStatus("Playing.");
   }
+}
+
+/** Leave the paused state without touching the decks (the caller starts the next song). */
+function clearPause() {
+  if (!app.paused) return;
+  app.paused = false;
+  addLog({ note: `Resumed after ${Math.round((now() - app.pausedAt) / 1000)} s.` });
+  $("pause").textContent = "Pause both";
+  setStatus("Playing.");
 }
 
 function togglePause() { setPaused(!app.paused); }
@@ -282,8 +293,7 @@ function onState(deck, s, buffering = false) {
     if (deck === app.active || (app.blend && deck === app.blend.to)) {
       // Never leave silence, even if the song ran out while the mixer thought it was paused.
       if (app.blend) finishBlend();
-      app.paused = false;
-      $("pause").textContent = "Pause both";
+      clearPause();
       startBlend(0.5, "ended", "classic");
     }
     return;
@@ -299,7 +309,7 @@ function onState(deck, s, buffering = false) {
     const n = nextPick();
     if (n && deck.song && n.song.id === deck.song.id) {
       deck.preloaded = true;               // play() then keeps the copy that is already playing
-      if (app.paused) { app.paused = false; $("pause").textContent = "Pause both"; setStatus("Playing."); }
+      clearPause();
       app.active.pause();
       startBlend(CUT_SECONDS, "by hand", "cut");
     } else {

@@ -2,7 +2,7 @@
 // that plays in the YouTube Music app (background play with Premium).
 // Uses only the documented YouTube Data API v3. Quota: playlists.insert 50, playlistItems.insert 50 per song,
 // playlists.list 1, playlists.delete 50.
-import { pickNext, pairMap, normArtist, tempoDistance } from "./picker.js?v=9";
+import { pickNext, pairMap, normArtist, tempoDistance } from "./picker.js?v=10";
 
 const API = "https://www.googleapis.com/youtube/v3/";
 const MARKER = "Made by YTM Tempo Mixer.";      // only playlists with this description are ever deleted

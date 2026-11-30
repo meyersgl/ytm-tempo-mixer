@@ -33,7 +33,7 @@ def when(r):
 def main(path):
     rows = list(csv.DictReader(open(path, encoding="utf-8-sig")))
     plays = [r for r in rows if r["artist"]]
-    notes = [r["note"] for r in rows if not r["artist"]]
+    notes = [r["note"] for r in rows if not r["artist"] and not re.match(r"(Paused|Resumed after)", r["note"])]
     lib = json.load(open(LIB, encoding="utf-8"))
     pairs = {a: b for a, b in lib["pairs"]}
     problems = []
@@ -74,9 +74,14 @@ def main(path):
         if not r["window"]:
             problems.append(f"{label}: nothing fit 12%, closest tempo used ({d:.1%})")
 
+    # Paused time (logged since Nov 30, 2026 as "Resumed after N s.") is not dead air.
+    resumes = [(when(r), float(m.group(1))) for r in rows if not r["artist"]
+               for m in [re.match(r"Resumed after (\d+) s", r["note"])] if m]
+    paused_total = sum(s for _, s in resumes)
     dead = []
     for a, b in zip(plays, plays[1:]):
-        played = (when(b) - when(a)).total_seconds()
+        paused = sum(s for t, s in resumes if when(a) <= t <= when(b))
+        played = (when(b) - when(a)).total_seconds() - paused
         length = float(a["duration"] or 0)
         if b["how"] == "auto" and length and played > length + 2:
             dead.append(f'{a["title"]}: next song started {played - length:.0f} s after the end')
@@ -87,7 +92,8 @@ def main(path):
         styles[r["style"]] = styles.get(r["style"], 0) + 1
     print(f"{len(plays)} songs over {minutes:.0f} minutes. Styles: {styles}. "
           f"Pairs played: {sum(r['pair'] == 'yes' for r in plays)}.")
-    print(f"Skips: {sum(r['how'] == 'skip' for r in plays)}. Notes: {len(notes)}.")
+    print(f"Skips: {sum(r['how'] == 'skip' for r in plays)}. Notes: {len(notes)}. "
+          f"Paused: {paused_total / 60:.0f} min.")
     for n in notes:
         print("  note:", n)
     for c in feel_closest:
