@@ -14,13 +14,21 @@
     <p class="muted">Live DJ: keep this page open and the screen on while it plays.</p>
     <p id="fastNote" class="error" hidden>Test mode: every song starts 45 seconds before its end.</p>
 
-    <section class="card">
-      <h2>Library</h2>
-      <div class="row">
-        <label class="filebtn">Load library.json<input type="file" id="libFile" accept=".json,application/json"></label>
-        <span id="libInfo" class="muted">No library loaded on this device yet.</span>
-      </div>
-    </section>
+    <div class="topbar">
+      <section class="card">
+        <h2>Library</h2>
+        <div class="row">
+          <label class="filebtn">Load library.json<input type="file" id="libFile" accept=".json,application/json"></label>
+          <span id="libInfo" class="muted">No library loaded on this device yet.</span>
+        </div>
+      </section>
+      <section class="card account">
+        <h2>Google account</h2>
+        <p id="authStatus" class="muted">Loading Google sign in...</p>
+        <button id="signin" hidden>Sign in with Google</button>
+        <button id="signout" hidden>Sign out</button>
+      </section>
+    </div>
 
     <section class="card">
       <h2>Now playing</h2>
@@ -55,13 +63,6 @@
         <button id="downloadLog" type="button">Download play log</button>
       </div>
       <ul id="history"></ul>
-    </section>
-
-    <section class="card">
-      <h2>Google account</h2>
-      <p id="authStatus" class="muted">Loading Google sign in...</p>
-      <button id="signin" hidden>Sign in with Google</button>
-      <button id="signout" hidden>Sign out</button>
     </section>
 
     <p class="footer">Uses YouTube API Services. <a href="privacy.html">Privacy Policy</a></p>

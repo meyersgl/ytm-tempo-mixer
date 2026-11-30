@@ -136,4 +136,8 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
 - [ ] Phase 3 in progress (Nov 29, 2026): Live DJ built (`index.html`, `style.css`, `js/`). Picker already applies
       half/double time, no repeats, no artist twice in a row, early skip drops out. `?fast=1` test mode starts
       each song 45 s before its end. Test mode run on localhost: 16 songs, 15 transitions, no dead air,
-      one embedding error recovered. Waiting on Gregory: one hour on the PC, live site, Premium shows no ads.
+      one embedding error recovered. Waiting on Gregory: one hour on the PC, live site.
+      Ads (Nov 29, 2026): embeds played ads until Chrome allowed third-party cookies for meyersgl.github.io
+      (address bar eye icon, or chrome://settings/cookies). Premium in embeds needs a youtube.com sign in
+      plus that setting; the phone will need the same.
+      Google account box sits top right beside Library (Gregory's request).

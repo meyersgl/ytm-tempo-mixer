@@ -12,6 +12,12 @@ p { margin: 6px 0; }
 .error { color: #f77; }
 a { color: var(--accent); }
 
+/* Library on the left, Google account on the right; stacked on narrow screens. */
+.topbar { display: grid; grid-template-columns: 1fr minmax(240px, 320px); gap: 12px; margin: 12px 0; }
+.topbar .card { margin: 0; }
+.account p { margin: 0 0 8px; }
+@media (max-width: 700px) { .topbar { grid-template-columns: 1fr; } }
+
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin: 12px 0; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
