@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>YTM Tempo Mixer</title>
   <!-- Bump ?v= on every change so browsers do not keep an old cached copy (Pages caches 10 minutes). -->
-  <link rel="stylesheet" href="style.css?v=4">
-  <script src="config.js?v=4"></script>
-  <script src="js/auth.js?v=4"></script>
+  <link rel="stylesheet" href="style.css?v=6">
+  <script src="config.js?v=6"></script>
+  <script src="js/auth.js?v=6"></script>
 </head>
 <body>
   <main>
@@ -35,16 +35,37 @@
       <h2>Now playing</h2>
       <div id="nowSong">Nothing playing</div>
       <div id="nowMeta"><span id="nowBpm"></span> <span id="nowTime"></span></div>
-      <p><span class="muted">Up next:</span> <span id="nextSong">Picked when the current song starts</span>
-        <button id="pickAnother" type="button">Pick another</button></p>
-      <div class="row">
+      <div class="row controls">
         <button id="start" class="primary" disabled>Start</button>
         <button id="skip" disabled>Skip</button>
         <button id="mixnow" disabled>Mix now</button>
         <button id="pause" disabled>Pause both</button>
-        <label class="muted">Mix length <input type="range" id="lead" min="4" max="20" value="10"> <span id="leadValue">10 s</span></label>
       </div>
       <p id="status" class="muted">Loading players...</p>
+      <div class="upnext">
+        <div class="row spread">
+          <h2>Up next</h2>
+          <button id="reshuffle" type="button">Reshuffle</button>
+        </div>
+        <ol id="queue"></ol>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Mix settings</h2>
+      <div class="settings">
+        <label>Mix length <input type="range" id="lead" min="4" max="20" value="10"> <span id="leadValue">10 s</span></label>
+        <label>Style
+          <select id="style">
+            <option value="classic">Classic blend</option>
+            <option value="under">Fade under</option>
+            <option value="cut">Quick cut</option>
+          </select>
+        </label>
+        <label>Target tempo <input type="number" id="target" min="40" max="250" step="1" placeholder="Off" inputmode="numeric"> BPM</label>
+      </div>
+      <p class="muted small">Back to Back pairs and big tempo jumps always use a quick cut. Leave the target empty to follow
+        the music; set one and each song moves the tempo a little toward it, then holds it there.</p>
     </section>
 
     <section class="decks">
@@ -69,7 +90,7 @@
     <p class="footer">Uses YouTube API Services. <a href="privacy.html">Privacy Policy</a></p>
   </main>
 
-  <script type="module" src="js/app.js?v=4"></script>
+  <script type="module" src="js/app.js?v=6"></script>
   <script src="https://accounts.google.com/gsi/client" async onload="gisLoaded()"></script>
 </body>
 </html>

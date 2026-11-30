@@ -62,6 +62,7 @@ export class Deck {
 
   /** Start playing a song, using the preloaded copy when there is one. */
   play(song, startAt = 0, volume = 100) {
+    this.stateSince = performance.now();   // the stall timer starts now, not when the deck was last used
     if (this.song && this.song.id === song.id && (this.preloaded || this.preloading)) {
       this.preloading = false;
       this.preloaded = false;

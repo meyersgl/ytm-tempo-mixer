@@ -144,5 +144,11 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
       (address bar eye icon, or chrome://settings/cookies). Premium in embeds needs a youtube.com sign in
       plus that setting; the phone will need the same.
       Google account box sits top right beside Library (Gregory's request).
-      GitHub Pages caches files 10 minutes: bump every `?v=` in `index.html` on each web app change,
+- [ ] Phase 4 built (Nov 29, 2026): picker has Back to Back pairs, artist gap of 10 (shrinks to 5, then 1, only
+      when nothing fits 12%), target tempo (each pick moves 3% toward it, then holds), Up next with 3 picks and
+      Reshuffle, styles classic blend, fade under, quick cut (pairs and jumps over 8% always cut), settings saved
+      in localStorage, phone layout (decks 355 x 200 at 390 px wide). Fixed: first song was skipped as stalled.
+      `?fast` exposes `window.mixer` for tests. Waiting on Gregory: two hour set on the live site, then check with
+      `builder\.venv\Scripts\python.exe builder\check_log.py <play log csv>`.
+      GitHub Pages caches files 10 minutes: bump every `?v=` in `index.html` and the imports in `js/app.js` on each web app change,
       and after pushing, wait for that commit's Pages run (`gh run list --commit <sha>`) before checking.

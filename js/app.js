@@ -1,7 +1,8 @@
-// Live DJ: two decks, tempo matched picks, classic blend, Skip, Mix now, Pause both.
-import { loadFromFile, loadSaved } from "./library.js";
-import { pickNext } from "./picker.js";
-import { Deck, STATE, loadYouTubeApi } from "./decks.js";
+// Live DJ: two decks, tempo matched picks, Back to Back pairs, artist gap, target tempo,
+// three mix styles, Up next with reshuffle, Skip, Mix now, Pause both.
+import { loadFromFile, loadSaved } from "./library.js?v=6";
+import { pickNext, pairMap, normArtist, tempoDistance, UP_NEXT } from "./picker.js?v=6";
+import { Deck, STATE, loadYouTubeApi } from "./decks.js?v=6";
 
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -10,16 +11,22 @@ const FAST = params.has("fast");
 const PRELOAD_SECONDS = 30;     // idle deck loads the next song this long before the mix starts
 const SKIP_DROP_SECONDS = 30;   // a song skipped this early drops out for the session
 const STALL_SECONDS = 12;       // a deck stuck loading this long is skipped
+const CUT_SECONDS = 1;          // a quick cut starts this close to the end and takes this long
+const BIG_JUMP = 0.08;          // a tempo change bigger than this gets a quick cut
+const STYLE_NAMES = { classic: "classic blend", under: "fade under", cut: "quick cut" };
 
 const app = {
   lib: null,
+  byId: new Map(),
+  pairs: new Map(),
   decks: [],
   active: null,
   idle: null,
   current: null,
   currentStart: 0,
-  next: null,          // { song, window }
-  blend: null,         // { from, to, start, dur }
+  queue: [],           // Up next: [{ song, window, aim, pair, gap }]
+  recent: [],          // normalized artists played this session, oldest first
+  blend: null,         // { from, to, start, dur, style }
   running: false,
   paused: false,
   pausedAt: 0,
@@ -29,6 +36,7 @@ const app = {
 };
 
 function leadSeconds() { return Number($("lead").value); }
+function targetTempo() { const t = Number($("target").value); return t >= 40 && t <= 250 ? t : 0; }
 function startAt(song) { return FAST ? Math.max(0, (song.duration || 240) - 45) : 0; }
 function now() { return performance.now(); }
 
@@ -37,20 +45,27 @@ function fmtTime(s) {
   return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 }
 function songLabel(s) { return s ? `${s.artist} · ${s.title}` : ""; }
-function windowLabel(w) { return w == null ? "closest tempo" : `within ${Math.round(w * 100)}%`; }
+function pickLabel(p) {
+  if (p.pair) return "Back to Back";
+  if (p.aim == null) return "first pick";
+  return p.window == null ? "closest tempo" : `within ${Math.round(p.window * 100)}%`;
+}
 
 function setStatus(text, isError = false) {
   $("status").textContent = text;
-  $("status").className = isError ? "error" : "";
+  $("status").className = isError ? "error" : "muted";
 }
 
 // ------------------------------------------------------------------ library
 
 async function useLibrary(lib) {
   app.lib = lib;
+  app.byId = new Map(lib.songs.map(s => [s.id, s]));
+  app.pairs = pairMap(lib.pairs);
   const when = lib.generated ? new Date(lib.generated).toLocaleDateString() : "unknown date";
-  $("libInfo").textContent = `${lib.songs.length.toLocaleString()} songs loaded (built ${when}).`;
+  $("libInfo").textContent = `${lib.songs.length.toLocaleString()} songs, ${app.pairs.size} Back to Back pairs (built ${when}).`;
   $("start").disabled = app.decks.length === 0;
+  resetQueue();
 }
 
 $("libFile").addEventListener("change", async e => {
@@ -64,41 +79,76 @@ $("libFile").addEventListener("change", async e => {
   }
 });
 
-// ------------------------------------------------------------------ picking
+// ------------------------------------------------------------------ Up next
 
-function ensureNext() {
-  if (app.next) return app.next;
-  app.next = pickNext(app.lib.songs, app.current, app.session);
-  if (!app.next) {
-    // Every song has played: start a new round, keeping dropped and broken songs out.
-    app.session.played = new Set(app.current ? [app.current.id] : []);
-    addLog({ note: "Played every song; starting a new round." });
-    app.next = pickNext(app.lib.songs, app.current, app.session);
+function fillQueue() {
+  if (!app.lib || app.queue.length >= UP_NEXT) return;
+  let prev = app.current;
+  const recent = [...app.recent];
+  const avoid = new Set(app.queue.map(q => q.song.id));
+  for (const q of app.queue) { recent.push(normArtist(q.song.artist)); prev = q.song; }
+  while (app.queue.length < UP_NEXT) {
+    const p = pickNext(app.lib.songs, prev, { ...app.session, avoid, recent, pairs: app.pairs,
+      byId: app.byId, target: targetTempo() });
+    if (!p) {
+      if (app.queue.length || !app.current || app.session.played.size <= 1) break;
+      // Every song has played: start a new round, keeping dropped and broken songs out.
+      app.session.played = new Set([app.current.id]);
+      addLog({ note: "Played every song; starting a new round." });
+      continue;
+    }
+    app.queue.push(p);
+    avoid.add(p.song.id);
+    recent.push(normArtist(p.song.artist));
+    prev = p.song;
   }
-  renderNext();
-  return app.next;
+  renderQueue();
+}
+
+/** Throw away Up next and pick again, unloading a song the idle deck had ready. */
+function resetQueue() {
+  if (app.blend) return;
+  const first = app.queue[0];
+  app.queue = [];
+  if (first && app.idle && app.idle.song && app.idle.song.id === first.song.id) app.idle.stop();
+  fillQueue();
+  renderDecks();
+}
+
+function nextPick() {
+  fillQueue();
+  return app.queue[0] || null;
+}
+
+/** Pairs and big tempo jumps get a quick cut; otherwise the chosen style. */
+function styleFor(p) {
+  if (p.pair) return "cut";
+  if (app.current && tempoDistance(p.song.bpm, app.current.bpm) > BIG_JUMP) return "cut";
+  return $("style").value;
 }
 
 // ------------------------------------------------------------------ transport
 
-function onSongStart(song, window, how) {
-  app.current = song;
+function onSongStart(p, how, style) {
+  app.current = p.song;
   app.currentStart = now();
-  app.session.played.add(song.id);
-  addLog({ song, window, how });
+  app.session.played.add(p.song.id);
+  app.recent.push(normArtist(p.song.artist));
+  addLog({ song: p.song, pick: p, how, style });
   renderNow();
 }
 
-function startBlend(seconds, how) {
-  const n = ensureNext();
+function startBlend(seconds, how, style) {
+  const n = nextPick();
   if (!n) return;
-  app.next = null;
+  app.queue.shift();
   const from = app.active, to = app.idle;
   to.play(n.song, startAt(n.song), seconds > 0 ? 0 : 100);
-  app.blend = { from, to, start: now(), dur: Math.max(0.1, seconds) * 1000 };
+  app.blend = { from, to, start: now(), dur: Math.max(0.1, seconds) * 1000, style };
   app.active = to;
   app.idle = from;
-  onSongStart(n.song, n.window, how);
+  onSongStart(n, how, style);
+  fillQueue();
   renderDecks();
 }
 
@@ -114,9 +164,18 @@ function finishBlend() {
 function blendStep() {
   const b = app.blend;
   const p = Math.min(1, (now() - b.start) / b.dur);
-  // Equal power curve keeps the overall loudness steady through the blend.
-  b.to.setVolume(100 * Math.sin(p * Math.PI / 2));
-  b.from.setVolume(100 * Math.cos(p * Math.PI / 2));
+  let up, down;
+  if (b.style === "under") {
+    // New song comes up fast; the old one drops away quickly and tails off underneath.
+    up = Math.sin(Math.min(1, p / 0.35) * Math.PI / 2);
+    down = (1 - p) * (1 - p);
+  } else {
+    // Equal power curve keeps the overall loudness steady (classic blend and quick cut).
+    up = Math.sin(p * Math.PI / 2);
+    down = Math.cos(p * Math.PI / 2);
+  }
+  b.to.setVolume(100 * up);
+  b.from.setVolume(100 * down);
   if (p >= 1) finishBlend();
 }
 
@@ -125,10 +184,11 @@ async function startSession() {
   await requestWakeLock();
   app.running = true;
   app.paused = false;
-  const first = ensureNext();
-  app.next = null;
+  const first = nextPick();
+  app.queue.shift();
   app.active.play(first.song, startAt(first.song), 100);
-  onSongStart(first.song, null, "start");
+  onSongStart(first, "start", "");
+  fillQueue();
   $("start").hidden = true;
   for (const id of ["skip", "mixnow", "pause"]) $(id).disabled = false;
   setStatus(FAST ? "Running in test mode: songs start 45 seconds before the end." : "Playing.");
@@ -141,13 +201,16 @@ function skip(reason = "skip") {
   if (reason === "skip" && now() - app.currentStart < SKIP_DROP_SECONDS * 1000 && app.current) {
     app.session.dropped.add(app.current.id);   // rule 7: skipped early, out for the session
   }
-  startBlend(1.5, reason);
+  startBlend(1.5, reason, "classic");
 }
 
 function mixNow() {
   if (!app.running || app.blend) return;
   if (app.paused) togglePause();
-  startBlend(leadSeconds(), "mix now");
+  const n = nextPick();
+  if (!n) return;
+  const style = styleFor(n);
+  startBlend(style === "cut" ? CUT_SECONDS : leadSeconds(), "mix now", style);
 }
 
 function togglePause() {
@@ -180,14 +243,16 @@ function tick() {
   const a = app.active;
   const dur = a.duration() || (app.current && app.current.duration) || 0;
   const remaining = dur - a.time();
-  const lead = leadSeconds();
-  const n = ensureNext();
+  const n = nextPick();
 
-  if (a.state === STATE.PLAYING && dur > 0) {
-    if (n && remaining <= lead + PRELOAD_SECONDS && (!app.idle.song || app.idle.song.id !== n.song.id)) {
+  if (n && a.state === STATE.PLAYING && dur > 0) {
+    const style = styleFor(n);
+    const mix = style === "cut" ? CUT_SECONDS : leadSeconds();
+    if (remaining <= mix + PRELOAD_SECONDS && (!app.idle.song || app.idle.song.id !== n.song.id)) {
       app.idle.preload(n.song, startAt(n.song));
+      renderDecks();
     }
-    if (remaining <= lead) startBlend(lead, "blend");
+    if (remaining <= mix) startBlend(mix, "auto", style);
   }
 
   // Dead air guard: a deck stuck loading too long is skipped.
@@ -196,7 +261,7 @@ function tick() {
     if (app.current) app.session.bad.add(app.current.id);
     addLog({ note: `Stalled loading ${songLabel(app.current)}; skipped.` });
     a.stateSince = now();
-    startBlend(0.5, "stalled");
+    startBlend(0.5, "stalled", "classic");
   }
 }
 
@@ -205,7 +270,7 @@ function onState(deck, s) {
   if (!app.running) return;
   if (app.blend && deck === app.blend.from && s === STATE.ENDED) { finishBlend(); return; }
   if (deck === app.active && !app.blend) {
-    if (s === STATE.ENDED) startBlend(0.5, "ended");          // never leave silence
+    if (s === STATE.ENDED) startBlend(0.5, "ended", "classic");          // never leave silence
     // Paused or resumed with the player's own controls.
     if (s === STATE.PAUSED && !app.paused) { app.paused = true; app.pausedAt = now(); $("pause").textContent = "Resume"; }
     if (s === STATE.PLAYING && app.paused) { app.paused = false; $("pause").textContent = "Pause both"; }
@@ -219,10 +284,10 @@ function onError(deck, code) {
   const why = { 2: "bad video id", 5: "player error", 100: "video removed or private",
                 101: "embedding not allowed", 150: "embedding not allowed" }[code] || `error ${code}`;
   addLog({ note: `Could not play ${songLabel(song)} (${why}); skipped.` });
-  if (!app.running) return;
-  if (deck === app.idle) {                       // failed while preloading: pick a different next song
-    if (app.next && app.next.song.id === song.id) app.next = null;
+  if (!app.running) { resetQueue(); return; }
+  if (deck === app.idle) {                       // failed while preloading: pick again
     deck.stop();
+    resetQueue();
     return;
   }
   if (app.blend && deck === app.blend.to) {      // new song failed mid blend: keep the old one going
@@ -234,9 +299,10 @@ function onError(deck, code) {
     app.current = from.song;
     deck.stop();
     renderNow();
+    resetQueue();
     return;
   }
-  startBlend(0.5, "error");
+  startBlend(0.5, "error", "classic");
 }
 
 // ------------------------------------------------------------------ wake lock
@@ -253,12 +319,12 @@ document.addEventListener("visibilitychange", () => {
 // ------------------------------------------------------------------ log and rendering
 
 function addLog(entry) {
-  const row = { at: new Date().toISOString(), ...entry };
+  const row = { at: new Date().toISOString(), target: targetTempo() || "", ...entry };
   app.log.push(row);
   const li = document.createElement("li");
   if (entry.song) {
     li.textContent = `${new Date().toLocaleTimeString()}  ${songLabel(entry.song)}  ${entry.song.bpm} BPM` +
-      (entry.window !== undefined && entry.how !== "start" ? `  (${windowLabel(entry.window)}, ${entry.how})` : "");
+      (entry.how !== "start" ? `  (${pickLabel(entry.pick)}, ${STYLE_NAMES[entry.style] || entry.style}, ${entry.how})` : "");
   } else {
     li.textContent = `${new Date().toLocaleTimeString()}  ${entry.note}`;
     li.className = "note";
@@ -267,10 +333,13 @@ function addLog(entry) {
 }
 
 function downloadLog() {
-  const head = "time,artist,title,bpm,window,how,note\n";
+  const head = "time,id,artist,title,bpm,duration,window,aim,pair,gap,target,how,style,note\n";
   const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const rows = app.log.map(r => [r.at, r.song && r.song.artist, r.song && r.song.title, r.song && r.song.bpm,
-    r.window == null ? "" : r.window, r.how, r.note].map(q).join(",")).join("\n");
+  const rows = app.log.map(r => {
+    const s = r.song || {}, p = r.pick || {};
+    return [r.at, s.id, s.artist, s.title, s.bpm, s.duration, p.window, p.aim && p.aim.toFixed(1),
+      p.pair ? "yes" : "", p.gap, r.target, r.how, r.style, r.note].map(q).join(",");
+  }).join("\n");
   const url = URL.createObjectURL(new Blob([head + rows], { type: "text/csv" }));
   const a = Object.assign(document.createElement("a"), { href: url, download: `play-log-${new Date().toISOString().slice(0, 19).replace(/:/g, "")}.csv` });
   a.click();
@@ -280,11 +349,29 @@ function downloadLog() {
 function renderNow() {
   $("nowSong").textContent = app.current ? songLabel(app.current) : "Nothing playing";
   $("nowBpm").textContent = app.current ? `${app.current.bpm} BPM` : "";
-  renderNext();
 }
 
-function renderNext() {
-  $("nextSong").textContent = app.next ? `${songLabel(app.next.song)}  ${app.next.song.bpm} BPM (${windowLabel(app.next.window)})` : "Picked when the current song starts";
+function renderQueue() {
+  const ol = $("queue");
+  ol.replaceChildren();
+  if (!app.queue.length) {
+    const li = document.createElement("li");
+    li.className = "muted";
+    li.textContent = app.lib ? "Nothing left to pick." : "Load your library to see picks.";
+    ol.append(li);
+    return;
+  }
+  for (const p of app.queue) {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = songLabel(p.song);
+    const meta = document.createElement("span");
+    meta.className = "muted";
+    meta.textContent = ` ${p.song.bpm} BPM, ${pickLabel(p)}`;
+    li.append(name, meta);
+    if (p.pair) li.className = "pair";
+    ol.append(li);
+  }
 }
 
 function renderDecks() {
@@ -302,25 +389,35 @@ function renderProgress() {
   $("nowTime").textContent = `${fmtTime(a.time())} / ${fmtTime(dur)}`;
 }
 
-// ------------------------------------------------------------------ start up
+// ------------------------------------------------------------------ settings and start up
 
-$("lead").addEventListener("input", () => { $("leadValue").textContent = `${$("lead").value} s`; });
+const SETTINGS_KEY = "ytm-tempo-mixer-settings";
+function saveSettings() {
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ lead: $("lead").value, style: $("style").value, target: $("target").value }));
+}
+function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+    if (s.lead) $("lead").value = s.lead;
+    if (s.style) $("style").value = s.style;
+    if (s.target !== undefined) $("target").value = s.target;
+  } catch { /* ignore bad saved settings */ }
+  $("leadValue").textContent = `${$("lead").value} s`;
+}
+
+$("lead").addEventListener("input", () => { $("leadValue").textContent = `${$("lead").value} s`; saveSettings(); });
+$("style").addEventListener("change", saveSettings);
+$("target").addEventListener("change", () => { saveSettings(); resetQueue(); });
 $("start").addEventListener("click", startSession);
 $("skip").addEventListener("click", () => skip("skip"));
 $("mixnow").addEventListener("click", mixNow);
 $("pause").addEventListener("click", togglePause);
-$("pickAnother").addEventListener("click", () => {
-  if (!app.lib || app.blend) return;
-  const old = app.next;
-  app.next = null;
-  app.next = pickNext(app.lib.songs, app.current, app.session, new Set(old ? [old.song.id] : [])) || old;
-  if (app.idle && app.idle.song && old && app.idle.song.id === old.song.id) app.idle.stop();
-  renderNext();
-});
+$("reshuffle").addEventListener("click", resetQueue);
 $("downloadLog").addEventListener("click", downloadLog);
 
 (async function init() {
-  if (FAST) $("fastNote").hidden = false;
+  if (FAST) { $("fastNote").hidden = false; window.mixer = { app, pickNext }; }   // test hooks
+  loadSettings();
   const saved = await loadSaved();
   if (saved) await useLibrary(saved);
   await loadYouTubeApi();
