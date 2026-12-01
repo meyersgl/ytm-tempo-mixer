@@ -177,3 +177,7 @@ Plays in the YouTube Music app with background play (Gregory has Premium).
       ("Paused.", "Resumed after N s.") and check_log.py subtracts paused time.
       GitHub Pages caches files 10 minutes: bump every `?v=` in `index.html` and the imports in `js/app.js` on each web app change,
       and after pushing, wait for that commit's Pages run (`gh run list --commit <sha>`) before checking.
+- [x] Strawberry Fields version error closed (Nov 30, 2026): "Tempo Set 2026-11-30 156 BPM" had the Stereo Mix 2015
+      release (Deezer said 197.8 BPM, ReccoBeats 96.7). Three releases were liked and never merged (titles differ).
+      Take 4 and Stereo Mix 2015 are excluded in `library.db`; only Remastered 2009 (100.1 BPM) is exported. Gregory's
+      new set had no wrong version. Data fix only, no code change. Led to `tempo_review.csv` and start and end tempos.
